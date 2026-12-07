@@ -2014,14 +2014,31 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
         const command = settings.commandPath.trim();
         if (!command) return { status: "unconfigured" } as const;
         const executable = yield* resolveExecutable(command, environment ?? hostEnvironment);
-        if (executable !== undefined) yield* validateLocalExecutable(executable);
-        return executable === undefined
-          ? ({
-              status: "missing_runner",
-              version: null,
-              distribution: "local",
-            } as const)
-          : ({ status: "ready", agentId: command, version: null, distribution: "local" } as const);
+        if (executable === undefined) {
+          return { status: "missing_runner", version: null, distribution: "local" } as const;
+        }
+        yield* validateLocalExecutable(executable);
+        // Reinstalls often repoint a launcher symlink or overwrite the binary, so the probe cache keys on the target file.
+        const launchIdentity = yield* Effect.all([
+          fileSystem.realPath(executable),
+          fileSystem.stat(executable),
+        ]).pipe(
+          Effect.map(([target, info]) =>
+            JSON.stringify([
+              target,
+              Option.getOrUndefined(info.mtime)?.getTime() ?? null,
+              String(info.size),
+            ]),
+          ),
+          Effect.orElseSucceed(() => executable),
+        );
+        return {
+          status: "ready",
+          agentId: command,
+          version: null,
+          distribution: "local",
+          launchIdentity,
+        } as const;
       }
       const agentId = settings.agentId.trim();
       if (agentId.length === 0) return { status: "unconfigured" } as const;
