@@ -874,11 +874,14 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
           })
           .pipe(Effect.ignore);
       }
-      const currentInspection = hasRegistryAgent
-        ? yield* catalog.inspect(effectiveConfig, processEnvironment).pipe(Effect.option)
-        : Option.none();
+      const local = effectiveConfig.source === "local";
+      const currentInspection =
+        hasRegistryAgent || (effectiveConfig.enabled && local)
+          ? yield* catalog.inspect(effectiveConfig, processEnvironment).pipe(Effect.option)
+          : Option.none();
+      // A local inspection has no version; the last probed one stays the baseline.
       const inspectedVersion =
-        Option.isSome(currentInspection) && currentInspection.value.status === "ready"
+        !local && Option.isSome(currentInspection) && currentInspection.value.status === "ready"
           ? currentInspection.value.version
           : baseSnapshot.version;
       const inspectedLaunchIdentity =

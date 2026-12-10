@@ -809,6 +809,15 @@ describe("acpRegistryEnrichmentCache", () => {
     expect(isAcpRegistryCacheValid(entry, "2.0.0", false, 999)).toBe(false);
     expect(isAcpRegistryCacheValid(entry, "1.0.0", false, 999)).toBe(true);
   });
+  it("reuses a local probe only while its launcher resolves to the same binary", () => {
+    const entry = {
+      provider: providerWithModels([], null),
+      launchIdentity: "v1",
+      expiresAt: 1_000,
+    };
+    expect(isAcpRegistryCacheValid(entry, "1.0.0", true, 999, "v1")).toBe(true);
+    expect(isAcpRegistryCacheValid(entry, "1.0.0", true, 999, "v2")).toBe(false);
+  });
   const settledConfiguration = {
     models: [
       { id: "auto", name: "Auto", description: null },
@@ -1188,6 +1197,62 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
       yield* instance.snapshot.refresh;
       const next = yield* Fiber.join(nextPublished);
       expect(Option.map(next, (snapshot) => snapshot.version)).toEqual(Option.some("1.5.9"));
+    }),
+  );
+
+  it.effect("re-probes a local agent when its launcher resolves to a new binary", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-driver-" });
+      const agentPath = path.join(directory, "agent.mjs");
+      const modelsPath = path.join(directory, "models.json");
+      yield* fileSystem.writeFileString(agentPath, fakeAgentSource);
+      yield* fileSystem.writeFileString(modelsPath, JSON.stringify(["model-a", "model-b"]));
+      let launchIdentity = "v1";
+
+      const instance = yield* AcpRegistryDriver.create({
+        instanceId: identity.instanceId,
+        displayName: identity.displayName,
+        enabled: true,
+        environment: [],
+        config: decodeSettings({ source: "local", commandPath: "agent" }),
+      }).pipe(
+        Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, {
+          ...catalogWithInspection({ status: "unconfigured" }),
+          inspect: () =>
+            Effect.sync(() => ({
+              status: "ready" as const,
+              agentId: "agent",
+              version: null,
+              distribution: "local" as const,
+              launchIdentity,
+            })),
+          resolve: () =>
+            Effect.succeed({
+              distribution: "local" as const,
+              spawn: { command: process.execPath, args: [agentPath, modelsPath] },
+            }),
+        }),
+      );
+      const waitForModels = (expected: ReadonlyArray<string>) =>
+        instance.snapshot.streamChanges.pipe(
+          Stream.filter(
+            (snapshot) => snapshot.models.map((model) => model.slug).join() === expected.join(),
+          ),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+
+      const probed = yield* waitForModels(["model-a", "model-b"]);
+      yield* instance.snapshot.refresh;
+      expect(Option.isSome(yield* Fiber.join(probed))).toBe(true);
+
+      yield* fileSystem.writeFileString(modelsPath, JSON.stringify(["model-a", "model-c"]));
+      launchIdentity = "v2";
+      const reprobed = yield* waitForModels(["model-a", "model-c"]);
+      yield* instance.snapshot.refresh;
+      expect(Option.isSome(yield* Fiber.join(reprobed))).toBe(true);
     }),
   );
 

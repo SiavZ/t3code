@@ -260,6 +260,7 @@ describe("AcpRegistrySupport", () => {
         agentId: "dsh",
         version: null,
         distribution: "local",
+        launchIdentity: expect.stringContaining(yield* fileSystem.realPath(commandPath)),
       });
       const resolved = yield* resolver.resolve(localSettings, "/workspace", environment);
       expect(resolved).toEqual({
@@ -284,6 +285,43 @@ describe("AcpRegistrySupport", () => {
       ),
     );
   });
+
+  it.effect("changes a local command's launch identity only when its launcher target changes", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cacheDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-acp-local-id-" });
+      for (const version of ["v1", "v2"]) {
+        yield* fileSystem.makeDirectory(`${cacheDir}/${version}`);
+        yield* fileSystem.writeFileString(`${cacheDir}/${version}/agent`, "#!/bin/sh\n");
+        yield* fileSystem.chmod(`${cacheDir}/${version}/agent`, 0o755);
+      }
+      const launcher = `${cacheDir}/agent`;
+      yield* fileSystem.symlink(`${cacheDir}/v1/agent`, launcher);
+      const resolver = yield* AcpRegistrySupport.makeAcpRegistryCatalog({
+        cacheDir,
+        toolsDir: `${cacheDir}/tools`,
+        registryUrl,
+      });
+      const localSettings = decodeAcpRegistrySettings({ source: "local", commandPath: launcher });
+      const launchIdentity = Effect.map(resolver.inspect(localSettings), (inspection) =>
+        inspection.status === "ready" ? inspection.launchIdentity : undefined,
+      );
+
+      const installed = yield* launchIdentity;
+      expect(installed).toBeDefined();
+      expect(yield* launchIdentity).toBe(installed);
+
+      // A reinstall repoints the launcher at a new immutable binary.
+      yield* fileSystem.remove(launcher);
+      yield* fileSystem.symlink(`${cacheDir}/v2/agent`, launcher);
+      const reinstalled = yield* launchIdentity;
+      expect(reinstalled).toBeDefined();
+      expect(reinstalled).not.toBe(installed);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(layerResolver(() => Effect.die("unexpected registry request"))),
+    ),
+  );
 
   it.effect("resolves a local executable path and inherits the host environment", () =>
     Effect.gen(function* () {
