@@ -43,18 +43,16 @@ export function MemorySettings() {
   const target = targets.length === 1 ? targets[0] : undefined;
   const projectScope = scope.kind === "project" || scope.kind === "checkout";
   return (
-    <SettingsSection title={gt("Project memory")}>
+    <SettingsSection title={gt`Project memory`}>
       <SettingsRow
         serverScoped
         settingKeys={["enableAgentMemoryAccess"]}
         {...searchableSetting("agent-memory-access")}
-        description={gt(
-          "Let agents remember and recall project notes across threads and providers. Applies when the agent session next starts. Projects can override it.",
-        )}
+        description={gt`Let agents remember and recall project notes across threads and providers. Applies when the agent session next starts. Projects can override it.`}
         control={
           <ScopedSwitch
             settingKeys={["enableAgentMemoryAccess"]}
-            aria-label={gt("Agent memory")}
+            aria-label={gt`Agent memory`}
             checked={settings.enableAgentMemoryAccess}
             onCheckedChange={(enabled) => updateSettings({ enableAgentMemoryAccess: enabled })}
           />
@@ -101,7 +99,7 @@ function ProjectMemorySettings(props: {
     if (result._tag === "Success") {
       setEntries(result.value.entries);
       setTruncated(result.value.truncated);
-    } else reportFailure(gt("Could not load project memory"), result);
+    } else reportFailure(gt`Could not load project memory`, result);
   };
 
   const remove = async (entry: MemoryEntry) => {
@@ -113,22 +111,19 @@ function ProjectMemorySettings(props: {
     setDeletingId(null);
     if (result._tag === "Success") {
       setEntries((current) => current?.filter((candidate) => candidate.id !== entry.id) ?? null);
-    } else reportFailure(gt("Could not delete the memory entry"), result);
+    } else reportFailure(gt`Could not delete the memory entry`, result);
   };
 
   return (
     <>
       <SettingsRow
-        title={gt("Stored memory")}
+        title={gt`Stored memory`}
         description={
           entries === null
-            ? gt("Review and delete what agents remembered for this project.")
+            ? gt`Review and delete what agents remembered for this project.`
             : entries.length === 0
-              ? gt("Agents have not remembered anything for this project.")
-              : gt("{count}{overflow} entries, newest first.", {
-                  count: entries.length,
-                  overflow: truncated ? "+" : "",
-                })
+              ? gt`Agents have not remembered anything for this project.`
+              : gt`${{ count: entries.length }}${{ overflow: truncated ? "+" : "" }} entries, newest first.`
         }
         control={
           <Button
@@ -138,7 +133,7 @@ function ProjectMemorySettings(props: {
             disabled={loading || deletingId !== null || !canRead}
             onClick={() => void load()}
           >
-            {loading ? gt("Loading…") : entries === null ? gt("Show") : gt("Refresh")}
+            {loading ? gt`Loading…` : entries === null ? gt`Show` : gt`Refresh`}
           </Button>
         }
       />
@@ -153,10 +148,10 @@ function ProjectMemorySettings(props: {
               size="sm"
               variant="destructive-outline"
               disabled={loading || deletingId !== null || !canDelete}
-              aria-label={gt("Delete memory entry")}
+              aria-label={gt`Delete memory entry`}
               onClick={() => void remove(entry)}
             >
-              {deletingId === entry.id ? gt("Deleting…") : gt("Delete")}
+              {deletingId === entry.id ? gt`Deleting…` : gt`Delete`}
             </Button>
           }
         />
