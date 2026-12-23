@@ -1013,6 +1013,7 @@ const parentScope: McpInvocationContext.McpInvocationScope = {
 const seedParent = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
   parentModelSelection: ModelSelection = modelSelection,
+  threadModelSelection = parentModelSelection,
 ) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -1025,7 +1026,7 @@ const seedParent = (
       threadId: parentThreadId,
       projectId: ProjectId.make("project:laptop"),
       title: "Laptop parent",
-      modelSelection: parentModelSelection,
+      modelSelection: threadModelSelection,
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,
@@ -1195,6 +1196,7 @@ const captureThreadReads = (
 const setupDelegation = (options?: {
   readonly access?: AuthMcpClientAccess;
   readonly parentModelSelection?: ModelSelection;
+  readonly threadModelSelection?: ModelSelection;
   readonly startRemote?: boolean;
   readonly box?: BoxOptions;
 }) =>
@@ -1208,7 +1210,7 @@ const setupDelegation = (options?: {
     const a = yield* makeLaptop(database, offers);
     if (options?.startRemote) yield* a.remote.start();
     yield* linkTo(a.links, b, options?.access ?? "full-access");
-    yield* seedParent(a, options?.parentModelSelection);
+    yield* seedParent(a, options?.parentModelSelection, options?.threadModelSelection);
     return { thread, b, offers, database, a };
   });
 
@@ -1421,6 +1423,8 @@ it.effect("a task named only by environment inherits the parent's model, within 
       const { thread, a } = yield* setupDelegation({
         access: "auto-accept-edits",
         parentModelSelection,
+        // The user already picked another model for the next turn.
+        threadModelSelection: { ...modelSelection, model: "gpt-next" },
       });
 
       const result = yield* a.call("delegate_task", {
@@ -1428,7 +1432,7 @@ it.effect("a task named only by environment inherits the parent's model, within 
         target: { environmentId: box.environmentId },
       });
       expect(result.isError, JSON.stringify(result.content)).toBe(false);
-      // The parent's model and options, and the link's modes rather than the parent's.
+      // The running turn's model and options, and the link's modes rather than the parent's.
       expect(yield* Ref.get(thread.launchedWith)).toEqual({
         modelSelection: parentModelSelection,
         runtimeMode: "auto-accept-edits",

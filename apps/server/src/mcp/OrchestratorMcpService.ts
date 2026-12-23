@@ -1830,6 +1830,17 @@ const make = Effect.gen(function* () {
     },
   );
 
+  // The thread's selection may already name the next turn's model; a task inherits this run's.
+  const delegatingRun = (
+    scope: McpInvocationScope,
+    parent: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
+  ) => {
+    const active = ThreadManagementService.latestActiveRun(parent);
+    return active === undefined
+      ? backgroundSubagentRun(scope, parent.thread.id)
+      : Effect.succeed(active);
+  };
+
   const loadReadableThread = Effect.fn("OrchestratorMcpService.loadReadableThread")(function* (
     scope: McpInvocationScope,
     threadId: ThreadId,
@@ -3163,7 +3174,7 @@ const make = Effect.gen(function* () {
     }),
 
     capabilities: Effect.fn("OrchestratorMcpService.capabilities")(function* (scope, input = {}) {
-      const { parent, limits } = yield* loadCaller(scope, []);
+      const { parent, limits } = yield* loadCaller(scope, ["runs"]);
       const cwd = parent === undefined ? undefined : yield* parentWorkspaceCwd(parent);
       const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
       const settings = yield* serverSettings.getSettings.pipe(
@@ -3261,7 +3272,10 @@ const make = Effect.gen(function* () {
         toScan.length > 0 ? yield* loadProviders : machineProviders,
         cwd,
       );
-      const inherited = parent?.thread.modelSelection;
+      const inherited =
+        parent === undefined
+          ? undefined
+          : ((yield* delegatingRun(scope, parent))?.modelSelection ?? parent.thread.modelSelection);
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
       return {
@@ -3365,9 +3379,7 @@ const make = Effect.gen(function* () {
           "A local task runs in this thread's project. Omit target.projectId, or pass target.environmentId to run it in that environment's project.",
         );
       }
-      const parentRun =
-        ThreadManagementService.latestActiveRun(parent) ??
-        (yield* backgroundSubagentRun(scope, parent.thread.id));
+      const parentRun = yield* delegatingRun(scope, parent);
       if (
         parentRun === undefined ||
         parentRun.rootNodeId === null ||
@@ -3387,7 +3399,7 @@ const make = Effect.gen(function* () {
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
       const target = yield* resolveTargetRechecking({
-        parent,
+        parent: { thread: { ...parent.thread, modelSelection: parentRun.modelSelection } },
         target: input.target,
         providers,
         cwd: yield* parentWorkspaceCwd(parent),

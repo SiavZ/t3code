@@ -4406,6 +4406,99 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
   );
 
+  it.effect("a task inherits its run's Jcode route, not the model picked for the next turn", () =>
+    Effect.gen(function* () {
+      const jcodeId = ProviderInstanceId.make("acp-jcode");
+      const driver = ProviderDriverKind.make("acpRegistry");
+      const effort = { id: "effort", label: "Effort", type: "boolean" } as const;
+      const pinned = {
+        instanceId: jcodeId,
+        model: "jcode-route:pinned",
+        options: [{ id: effort.id, value: true }],
+      };
+      const jcodeScope = { ...scope, thread: { ...scope.thread!, providerInstanceId: jcodeId } };
+      for (const nextTurn of [
+        { instanceId: jcodeId, model: "jcode-route:next" },
+        { instanceId: codexInstanceId, model: "gpt-5.4" },
+      ]) {
+        const commands: Array<OrchestrationV2ServerCommand> = [];
+        const task = makeSubagent({
+          id: taskId,
+          threadId: parentThreadId,
+          childThreadId,
+          providerInstanceId: jcodeId,
+          driver,
+          model: pinned.model,
+          status: "running",
+        });
+        const parent = () => {
+          const projection = parentProjection(commands.length > 0 ? [task] : [], nextTurn);
+          return {
+            ...projection,
+            runs: projection.runs.map((run) => ({
+              ...run,
+              providerInstanceId: jcodeId,
+              modelSelection: pinned,
+            })),
+          };
+        };
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          assert.deepInclude(yield* service.capabilities(jcodeScope), {
+            inheritedProviderInstanceId: jcodeId,
+            inheritedModel: pinned.model,
+            inheritedOptions: pinned.options,
+          });
+          yield* service.delegateTask(jcodeScope, {
+            task: "Review the change.",
+            mode: "async",
+            clientRequestId: nextTurn.model,
+          });
+          assert.deepEqual(
+            (commands[0] as { modelSelection: unknown }).modelSelection,
+            pinned,
+            nextTurn.model,
+          );
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              providers: [
+                {
+                  ...providerSnapshot({ instanceId: jcodeId, driver }),
+                  models: [pinned.model, "jcode-route:next"].map((slug) => ({
+                    slug,
+                    name: slug,
+                    isCustom: false,
+                    capabilities: { optionDescriptors: [effort] },
+                  })),
+                },
+                providerSnapshot({
+                  instanceId: codexInstanceId,
+                  driver: ProviderDriverKind.make("codex"),
+                  model: "gpt-5.4",
+                }),
+              ],
+              adapterInstanceIds: [jcodeId, codexInstanceId],
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  hasReceipt: () => Effect.succeed(false),
+                  assertProviderInstanceEnabled: () => Effect.void,
+                  getThreadRecords: (threadId) =>
+                    Effect.succeed(threadId === parentThreadId ? parent() : childProjection),
+                  dispatch: (command) =>
+                    Effect.sync(() => {
+                      commands.push(command);
+                      return { sequence: 1, storedEvents: [subagentUpdatedEvent(1, task)] };
+                    }),
+                }),
+            }),
+          ),
+        );
+      }
+    }),
+  );
+
   it.effect("a task may pick the agent's own mode only from a full-access parent", () =>
     Effect.gen(function* () {
       const agentId = ProviderInstanceId.make("acp-agent");
