@@ -20,7 +20,6 @@ import {
   makeUnavailableUsageLimits,
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
-import { USAGE_LIMIT_PROVIDER_RESUMES_CODE } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -108,7 +107,7 @@ export function jcodePromptFailure(cause: unknown) {
     message: resumes
       ? `${cause.errorMessage} jcode resumes this turn automatically after the reset.`
       : cause.errorMessage,
-    code: resumes ? USAGE_LIMIT_PROVIDER_RESUMES_CODE : "usage_limit",
+    code: "usage_limit",
     class: "usage_limit",
     retryable: !resumes,
     resetAt: data.resetsAt ?? null,
