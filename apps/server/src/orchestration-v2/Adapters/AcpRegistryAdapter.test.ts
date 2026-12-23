@@ -1921,7 +1921,7 @@ describe("AcpRegistryAdapter", () => {
   );
 
   describe("jcode's _jcode/* extension", () => {
-    const extensions = ["steer", "subagents", "background_tasks", "usage"];
+    const extensions = ["steer", "subagents", "background_tasks", "usage", "turns"];
     const openJcode = (runtime: FakeAcpRuntimeOptions, offered = extensions) =>
       openRegistryHarness({
         settings: { source: "local", commandPath: "/usr/local/bin/jcode" },
@@ -2158,6 +2158,41 @@ describe("AcpRegistryAdapter", () => {
         yield* task(ctrl, "completed");
         yield* emit(ctrl, u.chunk("cargo test passed."));
         yield* Queue.take(reg.offered);
+        assert.lengthOf(reg.offers, 1);
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect.each([true, false])("follow-up turn with a silent step, turns listed: %s", (listed) =>
+      Effect.gen(function* () {
+        let prompts = 0;
+        const reg = yield* openJcode(
+          { onPrompt: () => Effect.sync(() => (prompts++, END_TURN)) },
+          listed ? extensions : extensions.filter((extension) => extension !== "turns"),
+        );
+        const report = (state: string) =>
+          reg.controller().emitExtNotification("_jcode/turn", {
+            sessionId: ROOT,
+            turn: { generation: "g", id: "7" },
+            state,
+          });
+        const first = yield* reg.thread.startTurn("test prompt");
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* first.awaitTerminal()).status, "completed");
+
+        yield* report("running");
+        yield* emit(reg.controller(), u.chunk("Checking the result."));
+        yield* Queue.take(reg.offered);
+        const followUp = yield* reg.thread.startTurn("test prompt", reg.continuation);
+        yield* TestClock.adjust("10 minutes");
+        const pending = reg.harness.session.hasPendingBackgroundWork!;
+        assert.equal(yield* pending, listed);
+        assert.lengthOf(reg.harness.eventsOf("turn.terminal"), listed ? 1 : 2);
+
+        yield* report("ended");
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* followUp.awaitTerminal()).status, "completed");
+        assert.isFalse(yield* pending);
+        assert.equal(prompts, 1);
         assert.lengthOf(reg.offers, 1);
       }).pipe(Effect.provide(layerTest)),
     );

@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import type {
   AcpAdapterExtensionContext,
+  AcpAgentTurnNotice,
   AcpAdapterSubagentUpdate,
 } from "@t3tools/provider-acp/server/adapter";
 import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/snapshot";
@@ -79,7 +80,7 @@ const requestError = (code: number, data?: unknown) =>
   });
 
 /** Registers the flavor's handlers against a fake runtime and records what they drive. */
-const registerJcode = () =>
+const registerJcode = (offered: ReadonlyArray<string> = ["turns"]) =>
   Effect.gen(function* () {
     const handlers = new Map<
       string,
@@ -89,6 +90,7 @@ const registerJcode = () =>
       injected: [] as Array<string>,
       subagents: [] as Array<{ sessionId: string; update: AcpAdapterSubagentUpdate }>,
       tasks: [] as Array<unknown>,
+      turns: [] as Array<AcpAgentTurnNotice>,
       usage: [] as Array<ProviderUsageLimitsReport>,
     };
     const loads = yield* Queue.unbounded<{ method: string; payload: unknown }>();
@@ -96,6 +98,7 @@ const registerJcode = () =>
       onUsageLimits: (report) => Effect.sync(() => void calls.usage.push(report)),
     });
     const runtime = {
+      initialize: () => Effect.succeed(initializeResult(offered)),
       handleExtNotification: <A, I>(
         method: string,
         schema: Schema.Codec<A, I>,
@@ -121,6 +124,8 @@ const registerJcode = () =>
         Effect.sync(() => void calls.subagents.push(notice)),
       applyBackgroundTaskMutation: (mutation: unknown) =>
         Effect.sync(() => void calls.tasks.push(mutation)),
+      reportAgentTurn: (notice: AcpAgentTurnNotice) =>
+        Effect.sync(() => void calls.turns.push(notice)),
     } as unknown as AcpAdapterExtensionContext;
     yield* flavor.registerExtensions(context);
     const notify = (method: string, payload: unknown) => {
@@ -135,7 +140,7 @@ describe("jcode ACP extension", () => {
   it("opts in to every extension and enables each one only when jcode lists it", () => {
     const flavor = makeJcodeAcpFlavor({});
     assert.deepStrictEqual(flavor.clientCapabilitiesMeta, {
-      jcode: { extensions: ["steer", "subagents", "background_tasks", "usage"] },
+      jcode: { extensions: ["steer", "subagents", "background_tasks", "usage", "turns"] },
     });
     assert.isTrue(jcodeOffers(initializeResult(["steer", "usage"]), "steer"));
     assert.isFalse(jcodeOffers(initializeResult(["usage"]), "steer"));
@@ -403,6 +408,62 @@ describe("jcode ACP extension", () => {
           report: { kind: "subagent", label: "subagent: review" },
         },
       ]);
+    }),
+  );
+
+  it.effect("reports jcode's turns with their id at full precision", () =>
+    Effect.gen(function* () {
+      const { calls, notify } = yield* registerJcode();
+      const turn = { generation: "g", id: "18446744073709551615" };
+      yield* notify("_jcode/turn", { sessionId: "s", turn, state: "running" });
+      yield* notify("_jcode/turn", {
+        sessionId: "s",
+        turn,
+        state: "waiting",
+        retryAfterSecs: 18000,
+      });
+      yield* notify("_jcode/turn", { sessionId: "s", turn, state: "waiting" });
+      yield* notify("_jcode/turn", { sessionId: "s", turn, state: "ended" });
+      assert.deepStrictEqual(
+        calls.turns,
+        (["running", "waiting", "waiting", "ended"] as const).map((state) => ({
+          sessionId: "s",
+          generation: "g",
+          id: 18446744073709551615n,
+          state,
+        })),
+      );
+    }),
+  );
+
+  it.effect("ignores malformed turn reports, and any from a jcode that does not list turns", () =>
+    Effect.gen(function* () {
+      const turn = { generation: "g", id: "7" };
+      const valid = { sessionId: "s", turn, state: "running" };
+      const { calls, notify } = yield* registerJcode();
+      for (const malformed of [
+        { ...valid, state: "paused" },
+        { ...valid, turn: { ...turn, generation: "" } },
+        ...["", "-7", "0x7", "7.0", " 7", "7\n", 7].map((id) => ({
+          ...valid,
+          turn: { ...turn, id },
+        })),
+        ...[-1, 1.5, "60"].map((retryAfterSecs) => ({
+          ...valid,
+          state: "waiting",
+          retryAfterSecs,
+        })),
+        { turn, state: "running" },
+        { sessionId: "s", state: "running" },
+      ]) {
+        const exit = yield* Effect.exit(notify("_jcode/turn", malformed));
+        assert.equal(exit._tag, "Failure", JSON.stringify(malformed));
+      }
+      assert.isEmpty(calls.turns);
+
+      const older = yield* registerJcode(["steer", "background_tasks"]);
+      yield* older.notify("_jcode/turn", valid);
+      assert.isEmpty(older.calls.turns);
     }),
   );
 

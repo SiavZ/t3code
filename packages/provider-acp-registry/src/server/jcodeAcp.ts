@@ -1,4 +1,5 @@
 import {
+  NonNegativeInt,
   ProviderDriverKind,
   type ServerProviderUsageAccount,
   type ServerProviderUsageLimits,
@@ -29,7 +30,7 @@ import * as AcpErrors from "effect-acp/errors";
 
 // jcode's opt-in `_jcode/*` ACP extension: docs/acp-jcode-extension.md in the jcode repo.
 
-const JCODE_EXTENSIONS = ["steer", "subagents", "background_tasks", "usage"] as const;
+const JCODE_EXTENSIONS = ["steer", "subagents", "background_tasks", "usage", "turns"] as const;
 type JcodeExtension = (typeof JCODE_EXTENSIONS)[number];
 
 export const JCODE_ACCOUNT_USAGE_METHOD = "_jcode/account_usage";
@@ -222,6 +223,17 @@ function jcodeBackgroundTaskMutation(task: typeof JcodeBackgroundTask.Type) {
     report,
   };
 }
+
+const JcodeTurn = Schema.Struct({
+  sessionId: Schema.String,
+  turn: Schema.Struct({
+    generation: Schema.NonEmptyString,
+    // A u64, sent as text because a JSON number would lose precision.
+    id: Schema.String.check(Schema.isPattern(/^\d{1,20}$/u)),
+  }),
+  state: Schema.Literals(["running", "waiting", "ended"]),
+  retryAfterSecs: Schema.optionalKey(NonNegativeInt),
+});
 
 const JcodeAccountUsage = Schema.Struct({
   checkedAt: Schema.String,
@@ -445,6 +457,24 @@ export function makeJcodeAcpFlavor(options: {
           (task) => context.applyBackgroundTaskMutation(jcodeBackgroundTaskMutation(task)),
         ),
         context.runtime.handleExtNotification(
+          "_jcode/turn",
+          JcodeTurn,
+          ({ sessionId, turn, state }) =>
+            // Answered from the finished handshake: jcode has no session to report before it.
+            context.runtime.initialize().pipe(
+              Effect.flatMap((initializeResult) =>
+                jcodeOffers(initializeResult, "turns")
+                  ? context.reportAgentTurn({
+                      sessionId,
+                      generation: turn.generation,
+                      id: BigInt(turn.id),
+                      state,
+                    })
+                  : Effect.void,
+              ),
+            ),
+        ),
+        context.runtime.handleExtNotification(
           JCODE_ACCOUNT_USAGE_METHOD,
           JcodeAccountUsage,
           (usage) => {
@@ -485,6 +515,7 @@ export function makeJcodeAcpFlavor(options: {
     steering: jcodeSteering,
     // jcode reports background tasks and subagents between prompts too. A finished task wakes
     // jcode, and its reply arrives as a turn of its own that ends when the reply goes quiet.
+    // A jcode that lists `turns` reports that end itself.
     deferFinalizeForBackgroundWork: (initializeResult: AcpSchema.InitializeResponse) =>
       jcodeOffers(initializeResult, "background_tasks"),
     enablePostSettleContinuation: (initializeResult: AcpSchema.InitializeResponse) =>
