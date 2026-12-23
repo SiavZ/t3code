@@ -1452,6 +1452,38 @@ it.effect("a task named only by environment inherits the parent's model, within 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("a task there inherits options changed on the running turn's model", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const effort = (value: string) => [{ id: "reasoningEffort", value }];
+      const { thread, a } = yield* setupDelegation({
+        parentModelSelection: { ...modelSelection, options: effort("low") },
+        threadModelSelection: { ...modelSelection, options: effort("high") },
+      });
+      const delegate = (target: object, clientRequestId: string) =>
+        a
+          .call("delegate_task", {
+            task: "Run the suite on the box.",
+            target: { environmentId: box.environmentId, ...target },
+            clientRequestId,
+          })
+          .pipe(
+            Effect.andThen((result) => {
+              expect(result.isError, JSON.stringify(result.content)).toBe(false);
+              return Ref.get(thread.launchedWith);
+            }),
+          );
+
+      expect((yield* delegate({}, "live"))?.modelSelection.options).toEqual(effort("high"));
+      // Options the caller names still win.
+      expect(
+        (yield* delegate({ options: { reasoningEffort: "medium" } }, "named"))?.modelSelection
+          .options,
+      ).toEqual(effort("medium"));
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect.each([
   { access: "auto-accept-edits", keepsMode: false },
   { access: "full-access", keepsMode: true },

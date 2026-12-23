@@ -4406,7 +4406,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
   );
 
-  it.effect("a task inherits its run's Jcode route, not the model picked for the next turn", () =>
+  it.effect("a task inherits its run's Jcode route and options changed on that route", () =>
     Effect.gen(function* () {
       const jcodeId = ProviderInstanceId.make("acp-jcode");
       const driver = ProviderDriverKind.make("acpRegistry");
@@ -4417,10 +4417,33 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         options: [{ id: effort.id, value: true }],
       };
       const jcodeScope = { ...scope, thread: { ...scope.thread!, providerInstanceId: jcodeId } };
-      for (const nextTurn of [
-        { instanceId: jcodeId, model: "jcode-route:next" },
-        { instanceId: codexInstanceId, model: "gpt-5.4" },
-      ]) {
+      const live = { ...pinned, options: [{ id: effort.id, value: false }] };
+      const cases: ReadonlyArray<{
+        readonly name: string;
+        readonly thread: ModelSelection;
+        readonly target?: unknown;
+        readonly inherited?: ModelSelection;
+        readonly expected?: ModelSelection;
+      }> = [
+        { name: "next model", thread: { instanceId: jcodeId, model: "jcode-route:next" } },
+        { name: "next provider", thread: { instanceId: codexInstanceId, model: "gpt-5.4" } },
+        // Options changed on the same model can reach the running turn.
+        { name: "live options", thread: live, inherited: live },
+        {
+          name: "explicit options",
+          thread: { instanceId: jcodeId, model: "jcode-route:next" },
+          target: { options: { [effort.id]: false } },
+          expected: live,
+        },
+        {
+          name: "explicit model",
+          thread: live,
+          target: { model: "jcode-route:next" },
+          inherited: live,
+          expected: { instanceId: jcodeId, model: "jcode-route:next" },
+        },
+      ];
+      for (const { name, thread: nextTurn, target, inherited = pinned, expected } of cases) {
         const commands: Array<OrchestrationV2ServerCommand> = [];
         const task = makeSubagent({
           id: taskId,
@@ -4444,20 +4467,25 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         };
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          assert.deepInclude(yield* service.capabilities(jcodeScope), {
-            inheritedProviderInstanceId: jcodeId,
-            inheritedModel: pinned.model,
-            inheritedOptions: pinned.options,
-          });
+          assert.deepInclude(
+            yield* service.capabilities(jcodeScope),
+            {
+              inheritedProviderInstanceId: jcodeId,
+              inheritedModel: inherited.model,
+              inheritedOptions: inherited.options,
+            },
+            name,
+          );
           yield* service.delegateTask(jcodeScope, {
             task: "Review the change.",
+            ...(target === undefined ? {} : { target: yield* decodeTarget(target) }),
             mode: "async",
-            clientRequestId: nextTurn.model,
+            clientRequestId: name,
           });
           assert.deepEqual(
             (commands[0] as { modelSelection: unknown }).modelSelection,
-            pinned,
-            nextTurn.model,
+            expected ?? inherited,
+            name,
           );
         }).pipe(
           Effect.provide(

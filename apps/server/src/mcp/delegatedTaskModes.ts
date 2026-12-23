@@ -27,6 +27,14 @@ export function runtimeModeRank(mode: RuntimeMode): number {
   }
 }
 
+/**
+ * What a task with no target inherits. The thread's selection may already name the next turn's
+ * model, so the run's wins. Options changed on the run's own model can reach the live turn,
+ * and only the thread records them.
+ */
+export const inheritedModelSelection = (thread: ModelSelection, run: ModelSelection) =>
+  thread.instanceId === run.instanceId && thread.model === run.model ? thread : run;
+
 /** How much an interaction mode allows: plan, then default. */
 export function interactionModeRank(mode: ProviderInteractionMode): number {
   return mode === "plan" ? 0 : 1;

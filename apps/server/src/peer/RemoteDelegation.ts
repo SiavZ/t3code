@@ -40,6 +40,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import {
+  inheritedModelSelection,
   providerOptionDescriptors,
   resolveInteractionMode,
   resolveRuntimeMode,
@@ -308,7 +309,10 @@ const make = Effect.gen(function* () {
       const { target } = input;
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
-      const inherited = parentRun.modelSelection;
+      const inherited = inheritedModelSelection(
+        parent.thread.modelSelection,
+        parentRun.modelSelection,
+      );
       const instanceId =
         target.driverKind === undefined
           ? (target.providerInstanceId ?? inherited.instanceId)

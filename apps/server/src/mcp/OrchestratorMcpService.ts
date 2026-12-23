@@ -148,6 +148,7 @@ import * as SpawnGroup from "./spawnGroup.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import {
+  inheritedModelSelection,
   interactionModeRank,
   refuseAgentModePick,
   resolveInteractionMode,
@@ -3275,7 +3276,10 @@ const make = Effect.gen(function* () {
       const inherited =
         parent === undefined
           ? undefined
-          : ((yield* delegatingRun(scope, parent))?.modelSelection ?? parent.thread.modelSelection);
+          : inheritedModelSelection(
+              parent.thread.modelSelection,
+              (yield* delegatingRun(scope, parent))?.modelSelection ?? parent.thread.modelSelection,
+            );
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
       return {
@@ -3399,7 +3403,15 @@ const make = Effect.gen(function* () {
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
       const target = yield* resolveTargetRechecking({
-        parent: { thread: { ...parent.thread, modelSelection: parentRun.modelSelection } },
+        parent: {
+          thread: {
+            ...parent.thread,
+            modelSelection: inheritedModelSelection(
+              parent.thread.modelSelection,
+              parentRun.modelSelection,
+            ),
+          },
+        },
         target: input.target,
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
