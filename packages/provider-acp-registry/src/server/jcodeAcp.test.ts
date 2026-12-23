@@ -4,6 +4,7 @@ import type {
   AcpAdapterSubagentUpdate,
 } from "@t3tools/provider-acp/server/adapter";
 import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/snapshot";
+import { USAGE_LIMIT_PROVIDER_RESUMES_CODE } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -545,7 +546,9 @@ describe("jcode ACP extension", () => {
     assert.deepInclude(jcodePromptFailure(requestError(-32000, data(true))), {
       message:
         "Claude usage limit reached. Resets at 3pm. jcode resumes this turn automatically after the reset.",
+      code: USAGE_LIMIT_PROVIDER_RESUMES_CODE,
       retryable: false,
+      resetAt: "2026-12-01T15:00:00.000Z",
     });
     assert.isUndefined(jcodePromptFailure(requestError(-32000)));
     assert.isUndefined(

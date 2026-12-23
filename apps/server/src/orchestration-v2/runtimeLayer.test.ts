@@ -53,6 +53,10 @@ import {
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
+import {
+  refusedContinuationRetryAt,
+  USAGE_LIMIT_PROVIDER_RESUMES_CODE,
+} from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -5932,7 +5936,22 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       autoResume: true,
       manualSnooze: true,
     },
-  ] as const)("retries a usage-limit continuation the provider refuses with $name", (row) =>
+    // jcode parks its own retry of the limited turn; a T3 resume beside it runs the turn twice.
+    {
+      name: "a limit the provider resumes itself",
+      key: "provider",
+      reset: "provider",
+      autoResume: true,
+      manualSnooze: false,
+    },
+    {
+      name: "no later reset on a limit the provider resumes itself",
+      key: "provider-none",
+      reset: "provider-none",
+      autoResume: true,
+      manualSnooze: false,
+    },
+  ] as const)("handles a usage-limit continuation the provider refuses with $name", (row) =>
     Effect.gen(function* () {
       const scenario = row.key;
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -5972,7 +5991,11 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         createdBy: "user",
         creationSource: "web",
       });
-      const failRun = (run: OrchestrationV2Run, resetAt: string | null) =>
+      const failRun = (
+        run: OrchestrationV2Run,
+        resetAt: string | null,
+        code = "usageLimitExceeded",
+      ) =>
         Effect.gen(function* () {
           const now = yield* DateTime.now;
           yield* events.write({
@@ -6009,7 +6032,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
                   failure: {
                     class: "usage_limit",
                     message: "Plan limit reached.",
-                    code: "usageLimitExceeded",
+                    code,
                     retryable: null,
                     resetAt,
                   },
@@ -6086,6 +6109,125 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       }
       yield* sweep();
       let refused = yield* continuesAt(source.id, Date.parse(resetAt));
+
+      if (row.reset === "provider" || row.reset === "provider-none") {
+        yield* TestClock.adjust("6 seconds");
+        const failedAt = yield* DateTime.now;
+        const providerReset =
+          row.reset === "provider"
+            ? DateTime.formatIso(DateTime.add(failedAt, { hours: 1 }))
+            : null;
+        yield* failRun(refused, providerReset, USAGE_LIMIT_PROVIDER_RESUMES_CODE);
+        // Without a later reset T3 would retry after the first backoff step.
+        const retryAt = providerReset ?? refusedContinuationRetryAt(failedAt, 1)!;
+
+        assert.isUndefined(yield* candidate(true), "the scheduler would arm a second resume");
+        const active = (yield* projections.getLimitRecoveryCandidates({
+          now: failedAt,
+          autoResume: false,
+          snooze: false,
+          activeLimitsOnly: true,
+        })).find((thread) => thread.id === threadId);
+        assert.strictEqual(active?.latestRunId, refused.id, "the active limit is hidden");
+        assert.strictEqual(active?.usageLimitResetAt, providerReset);
+
+        const arm = yield* orchestrator
+          .dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make(`refused-resume:provider-arm:${scenario}`),
+            threadId,
+            limitRecovery: { runId: refused.id, resetAt: retryAt, autoResume: true },
+          })
+          .pipe(Effect.exit);
+        assert.equal(arm._tag, "Failure", "a per-thread resume was armed");
+
+        yield* sweep();
+        yield* advanceTo(Date.parse(retryAt) - 1);
+        if (row.reset === "provider") {
+          const { thread } = yield* orchestrator.getThreadProjection(threadId);
+          const parentThreadId = ThreadId.make(`refused-resume:parent:${scenario}`);
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`refused-resume:create-parent:${scenario}`),
+            threadId: parentThreadId,
+            projectId,
+            title: "Delegating parent",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const now = yield* DateTime.now;
+          yield* events.write({
+            events: [
+              {
+                id: EventId.make(`refused-resume:lineage:${scenario}`),
+                type: "thread.metadata-updated",
+                threadId,
+                occurredAt: now,
+                payload: {
+                  ...thread,
+                  lineage: {
+                    parentThreadId,
+                    rootThreadId: parentThreadId,
+                    relationshipToParent: "subagent",
+                  },
+                },
+              },
+            ],
+          });
+          const settle = yield* orchestrator
+            .dispatch({
+              type: "thread.auto-settle",
+              commandId: CommandId.make(`refused-resume:settle:${scenario}`),
+              threadId,
+              snapshotAt: now,
+            })
+            .pipe(Effect.exit);
+          assert.equal(settle._tag, "Failure", "settled while the provider still resumes it");
+        }
+        yield* advanceTo(Date.parse(retryAt));
+        yield* sweep();
+        assert.isUndefined(yield* continuationOf(refused.id), "the scheduler resumed the turn");
+
+        // A resume armed before the provider took the turn over must not fire either.
+        const { thread } = yield* orchestrator.getThreadProjection(threadId);
+        const requestId = CommandId.make(`refused-resume:prior-request:${scenario}`);
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make(`refused-resume:prior-request:${scenario}`),
+              type: "thread.metadata-updated",
+              threadId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                ...thread,
+                limitRecovery: { requestId, runId: refused.id, resetAt: retryAt, autoResume: true },
+              },
+            },
+          ],
+        });
+        yield* sweep();
+        assert.isUndefined(yield* continuationOf(refused.id), "the armed resume was swept");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`refused-resume:prior-dispatch:${scenario}`),
+          messageId: MessageId.make(`refused-resume:prior-dispatch:${scenario}`),
+          threadId,
+          usageLimitContinuationOfRunId: refused.id,
+          usageLimitRecoveryRequestId: requestId,
+          text: "Continue where you left off.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        assert.isUndefined(yield* continuationOf(refused.id), "the armed resume was dispatched");
+        return;
+      }
 
       // Three refusals in a row retry after 2, 5 and 15 minutes; the fourth gives up.
       for (const minutes of [2, 5, 15, null]) {

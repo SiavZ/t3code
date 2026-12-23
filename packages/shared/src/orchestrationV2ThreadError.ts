@@ -117,23 +117,31 @@ export function usageLimitBlockedRun(
 
 const REFUSED_CONTINUATION_BACKOFF_MINUTES = [2, 5, 15] as const;
 
+/**
+ * Failure code of a usage limit whose turn the provider continues itself after the reset.
+ * Usage-limit recovery leaves such a run alone, or the turn would run twice.
+ */
+export const USAGE_LIMIT_PROVIDER_RESUMES_CODE = "usage_limit_provider_resumes";
+
 /** A usage-limit failure's reset when it is after the run ended; null when not limited. */
 function laterUsageLimitReset(
   run: OrchestrationV2Run,
   turnItems: ReadonlyArray<FailureScanTurnItem>,
-): { readonly resetAt: string | null } | null {
+): { readonly resetAt: string | null; readonly providerResumes: boolean } | null {
   const failure = latestRootProviderFailure(run, turnItems);
   if (failure?.class !== "usage_limit") return null;
   const endedMs = DateTime.toEpochMillis(run.completedAt ?? run.requestedAt);
   return {
     resetAt: failure.resetAt && Date.parse(failure.resetAt) > endedMs ? failure.resetAt : null,
+    providerResumes: failure.code === USAGE_LIMIT_PROVIDER_RESUMES_CODE,
   };
 }
 
 /**
  * When usage-limit recovery may resume `run`: the provider's reset when it is after the run
  * ended. A continuation refused with no later reset retries after a backoff, giving up after
- * the last step; any other limited run without a later reset has nothing to wait for.
+ * the last step; any other limited run without a later reset has nothing to wait for. Nor
+ * has a run the provider resumes itself.
  */
 export function usageLimitRecoveryResetAt(
   run: OrchestrationV2Run | null,
@@ -141,7 +149,7 @@ export function usageLimitRecoveryResetAt(
   turnItems: ReadonlyArray<FailureScanTurnItem>,
 ): string | null {
   const limit = run === null ? null : laterUsageLimitReset(run, turnItems);
-  if (run === null || limit === null) return null;
+  if (run === null || limit === null || limit.providerResumes) return null;
   if (limit.resetAt !== null) return limit.resetAt;
   let refusals = 0;
   for (const current of usageLimitContinuationChain(run, runs)) {

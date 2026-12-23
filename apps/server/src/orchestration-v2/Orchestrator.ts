@@ -15,6 +15,7 @@ import {
   latestRootProviderFailure,
   orchestrationV2WorktreePending,
   runRanAfter,
+  USAGE_LIMIT_PROVIDER_RESUMES_CODE,
   usageLimitBlockedRun,
   usageLimitContinuationChain,
   usageLimitRecoveryResetAt,
@@ -18803,7 +18804,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             turnItemStatuses: ["failed"],
             turnItemRunId: latest.id,
           });
-          if (latestRootProviderFailure(latest, turnItems)?.class === "usage_limit") {
+          const failure = latestRootProviderFailure(latest, turnItems);
+          if (failure?.class === "usage_limit") {
             // Arming and settlement share this lock, including commits at the snapshot's timestamp.
             const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
             const now = yield* DateTime.now;
@@ -18831,6 +18833,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               recovery.limitRecovery.resetAt === recovery.usageLimitResetAt;
             if (
               armed ||
+              // The provider resumes the run itself at the reset, so its work is not over.
+              (failure.code === USAGE_LIMIT_PROVIDER_RESUMES_CODE &&
+                failure.resetAt != null &&
+                Date.parse(failure.resetAt) > DateTime.toEpochMillis(now)) ||
               (arm?.type === "thread.metadata.update" &&
                 arm.limitRecovery?.autoResume &&
                 !(yield* stopReachedRun(command, thread.id, arm.limitRecovery.runId)))
