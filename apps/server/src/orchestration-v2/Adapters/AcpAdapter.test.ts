@@ -4624,6 +4624,162 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  describe("reported agent turns", () => {
+    const openTurns = Effect.fn("openTurns")(function* (
+      onPrompt: NonNullable<FakeAcpRuntimeOptions["onPrompt"]> = () => Effect.succeed(END_TURN),
+    ) {
+      let extensions: AcpAdapterExtensionContext | undefined;
+      let prompts = 0;
+      const acp = yield* openAcpHarness({
+        continuation: true,
+        flavor: {
+          enablePostSettleContinuation: true,
+          deferFinalizeForBackgroundWork: true,
+          registerExtensions: (ctx) => Effect.sync(() => void (extensions = ctx)),
+        },
+        runtime: {
+          onPrompt: (...args) => Effect.suspend(() => (prompts++, onPrompt(...args))),
+        },
+      });
+      const report = (state: "running" | "waiting" | "ended", id: bigint, generation = "g1") =>
+        extensions!.reportAgentTurn({ sessionId: SESSION_ID, generation, id, state });
+      const attach = Effect.fn("attach")(function* () {
+        yield* emit(acp.controller(), u.tc("follow-up-tool", "Read", "read", "completed"));
+        assert.lengthOf(acp.offers, 1);
+        return yield* acp.thread.startTurn("Background task completed.", acp.continuation);
+      });
+      return { ...acp, report, attach, prompts: () => prompts };
+    });
+
+    it.effect("keeps a silent follow-up open until its own end, without another prompt", () =>
+      Effect.gen(function* () {
+        const acp = yield* openTurns();
+        const pendingWork = acp.harness.session.hasPendingBackgroundWork!;
+        const first = yield* acp.thread.startTurn("start a background task");
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* first.awaitTerminal()).status, "completed");
+        assert.isFalse(yield* pendingWork);
+
+        yield* acp.report("running", 7n);
+        assert.isTrue(yield* pendingWork, "no run is attached yet");
+        assert.isUndefined(acp.harness.session.backgroundTasksEndWithProcess);
+        const followUp = yield* acp.attach();
+        yield* emit(acp.controller(), u.thought("Checking."));
+        yield* TestClock.adjust("10 minutes");
+        // Ends of an earlier turn or another runtime are not this turn's end.
+        yield* acp.report("ended", 6n);
+        yield* acp.report("ended", 7n, "g0");
+        yield* TestClock.adjust("1 minute");
+        assert.lengthOf(acp.eventsOf("turn.terminal"), 1);
+        assert.isTrue(yield* pendingWork);
+
+        yield* acp.report("running", 8n);
+        yield* acp.report("ended", 7n);
+        yield* acp.report("waiting", 7n);
+        yield* TestClock.adjust("1 minute");
+        assert.lengthOf(acp.eventsOf("turn.terminal"), 1, "turn 8 replaced turn 7");
+
+        yield* emit(acp.controller(), u.msg("All done."));
+        yield* acp.report("ended", 8n);
+        yield* acp.report("running", 8n);
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* followUp.awaitTerminal()).status, "completed");
+        assert.isFalse(yield* pendingWork);
+        assert.deepEqual(
+          acp.harness
+            .turnItems(followUp)
+            .flatMap((item) => (item.type === "assistant_message" ? [item.text] : [])),
+          ["All done."],
+        );
+        assert.equal(acp.prompts(), 1);
+        assert.lengthOf(acp.offers, 1);
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("ends a prompted turn at once when its end arrives before the response", () =>
+      Effect.gen(function* () {
+        const finish = yield* Deferred.make<void>();
+        const acp = yield* openTurns(() => Deferred.await(finish).pipe(Effect.as(END_TURN)));
+        const turn = yield* acp.thread.startTurn("hello");
+        yield* turn.awaitStarted();
+        yield* acp.report("running", 1n);
+        assert.isFalse(yield* acp.harness.session.hasPendingBackgroundWork!);
+        yield* acp.report("ended", 1n);
+        yield* Deferred.succeed(finish, undefined);
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("pins a parked turn past its failed prompt and shows the resumed reply once", () =>
+      Effect.gen(function* () {
+        const parked = yield* Deferred.make<void>();
+        const acp = yield* openTurns(() =>
+          Deferred.await(parked).pipe(
+            Effect.andThen(Effect.fail(acpRequestError({ code: -32603, message: "Usage limit" }))),
+          ),
+        );
+        const session = acp.harness.session;
+        const turn = yield* acp.thread.startTurn("hello");
+        yield* turn.awaitStarted();
+        yield* acp.report("running", 1n);
+        yield* acp.report("waiting", 1n);
+        yield* Deferred.succeed(parked, undefined);
+        assert.equal((yield* turn.awaitTerminal()).status, "failed");
+        yield* TestClock.adjust("5 hours");
+        assert.isTrue(yield* session.hasPendingBackgroundWork!);
+        assert.isTrue(session.backgroundTasksEndWithProcess, "the idle pin cap must not close it");
+        assert.isEmpty(acp.offers);
+
+        yield* acp.report("running", 1n);
+        assert.isUndefined(session.backgroundTasksEndWithProcess);
+        const resumed = yield* acp.attach();
+        yield* TestClock.adjust("10 minutes");
+        assert.lengthOf(acp.eventsOf("turn.terminal"), 1);
+        yield* acp.report("ended", 1n);
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* resumed.awaitTerminal()).status, "completed");
+        assert.isFalse(yield* session.hasPendingBackgroundWork!);
+        assert.equal(acp.prompts(), 1);
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect.each(["steer", "stop", "exit"] as const)("releases a parked follow-up on %s", (by) =>
+      Effect.gen(function* () {
+        const acp = yield* openTurns();
+        const session = acp.harness.session;
+        const first = yield* acp.thread.startTurn("start a background task");
+        yield* TestClock.adjust("3 seconds");
+        yield* first.awaitTerminal();
+        yield* acp.report("running", 7n);
+        const followUp = yield* acp.attach();
+        yield* acp.report("waiting", 7n);
+        yield* TestClock.adjust("5 hours");
+        assert.lengthOf(acp.eventsOf("turn.terminal"), 1);
+
+        if (by === "exit") {
+          yield* acp.controller().terminate(acpTransportError("agent exited"));
+          const terminal = yield* followUp.awaitTerminal();
+          assert.equal(terminal.status, "failed");
+          assert.equal(terminal.failure?.class, "transport_error");
+        } else {
+          yield* followUp.interrupt(by === "stop" ? { requestRuntimeRestart: true } : undefined);
+          assert.equal((yield* followUp.awaitTerminal()).status, "interrupted");
+          assert.equal(acp.controller().cancels(), 1);
+          // Only Stop drops the turn at once; otherwise the agent's own end does.
+          if (by === "steer") yield* acp.report("ended", 7n);
+          yield* acp.report("waiting", 7n);
+        }
+        assert.isFalse(yield* session.hasPendingBackgroundWork!);
+        assert.isUndefined(session.backgroundTasksEndWithProcess);
+        const next = yield* acp.thread.startTurn("next");
+        // A late report of the stopped turn must not hold its successor.
+        if (by === "stop") yield* acp.report("waiting", 7n);
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* next.awaitTerminal()).status, "completed");
+      }).pipe(Effect.provide(layerTest)),
+    );
+  });
+
   it.effect.each([false, true])(
     "Stop closes idle ACP background work before allowing a provider switch, close refused: %s",
     (refuseClose) =>

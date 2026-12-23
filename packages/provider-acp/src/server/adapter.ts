@@ -324,6 +324,15 @@ export interface AcpAdapterUserInputRequest {
   readonly questions: ReadonlyArray<OrchestrationV2UserInputQuestion>;
 }
 
+/** An agent turn's state. `id` grows within a `generation`, the agent runtime that numbers it. */
+export interface AcpAgentTurnNotice {
+  readonly sessionId: string;
+  readonly generation: string;
+  readonly id: bigint;
+  /** `waiting`: the agent parked the turn and resumes it by itself, possibly hours later. */
+  readonly state: "running" | "waiting" | "ended";
+}
+
 export interface AcpAdapterExtensionContext {
   readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
   /** The session's working directory, for agent requests that need one. */
@@ -365,6 +374,11 @@ export interface AcpAdapterExtensionContext {
     readonly sessionId: string;
     readonly state: "running" | "idle";
   }) => Effect.Effect<void>;
+  /**
+   * For agents that report every turn they run, also ones no prompt started. Until its `ended`, a
+   * turn holds a settled run (with `deferFinalizeForBackgroundWork`) and the idle session open.
+   */
+  readonly reportAgentTurn: (notice: AcpAgentTurnNotice) => Effect.Effect<void>;
   readonly requestUserInput: (
     input: AcpAdapterUserInputRequest,
     requestContext: EffectAcpProtocol.AcpRequestContext,
@@ -3169,6 +3183,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         let agentBackgroundWork: ReadonlyArray<EffectAcpSchema.BackgroundWork> | null = null;
         // The root's last reportForegroundWork state; undefined until the agent reports one.
         let rootForegroundWork: "running" | "idle" | undefined;
+        // The last reportAgentTurn; kept once ended so a late report cannot revive that turn.
+        let agentTurn: AcpAgentTurnNotice | null = null;
+        const isAgentTurnOpen = (sessionId: string | null) =>
+          agentTurn !== null && agentTurn.sessionId === sessionId && agentTurn.state !== "ended";
         const agentRequests = new Set<object>();
         const nativeChildren = new Map<string, AcpNativeChildSession>();
         const extractSubagentUpdate = (tool: AcpToolCallState) =>
@@ -3268,6 +3286,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           agentWork = null;
           agentBackgroundWork = null;
           rootForegroundWork = undefined;
+          // The agent can report the turn while it loads the session, before this setup.
+          if (agentTurn?.sessionId !== setup.sessionId) agentTurn = null;
           agentRequests.clear();
           nativeChildren.clear();
           yield* Ref.set(activeSessionSetup, setup);
@@ -4082,6 +4102,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const previousCarryover = yield* continuationPermit.withPermit(
             Effect.gen(function* () {
               yield* Ref.update(continuationGeneration, (value) => value + 1);
+              agentTurn = null;
               agentBackgroundWork = null;
               yield* Ref.set(wakeBuffer, []);
               yield* Ref.set(wakeReports, noWakeReports);
@@ -4138,7 +4159,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   held !== null &&
                   held.promptSettled &&
                   !held.finalized &&
-                  ((held.promptSettledStatus === "cancelled" && !held.interrupted) ||
+                  (isAgentTurnOpen(held.nativeThreadId) ||
+                    (held.promptSettledStatus === "cancelled" && !held.interrupted) ||
                     ((flavor.toolOutlivesPrompt !== undefined ||
                       awaitedBackgroundTaskIds.size > 0) &&
                       (hasDeferredBackgroundWork(held) || held.replyOpen)));
@@ -6556,6 +6578,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           context: ActiveAcpTurn,
           ignoreTool?: (tool: AcpToolCallState) => boolean,
         ): boolean => {
+          if (isAgentTurnOpen(context.nativeThreadId)) return true;
           if (flavor.wakeOnDetachedRequest && agentRequests.size > 0) return true;
           if (awaitedBackgroundTaskIds.size > 0) return true;
           if (flavor.toolOutlivesPrompt !== undefined) {
@@ -10665,6 +10688,34 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     }
                   }),
                 ).pipe(Effect.asVoid),
+              reportAgentTurn: (notice) =>
+                runRuntimeCallbackAtGeneration(
+                  handlerGeneration,
+                  Effect.gen(function* () {
+                    if (yield* Ref.get(stoppedRunQuarantine)) return;
+                    if (
+                      (yield* Ref.get(activeSessionId)) !== notice.sessionId &&
+                      (yield* Ref.get(loadingSessionId)) !== notice.sessionId
+                    )
+                      return;
+                    const known =
+                      agentTurn?.sessionId === notice.sessionId &&
+                      agentTurn.generation === notice.generation
+                        ? agentTurn
+                        : null;
+                    if (notice.state === "ended") {
+                      if (known?.id !== notice.id || known.state === "ended") return;
+                    } else if (
+                      known !== null &&
+                      (notice.id < known.id || (notice.id === known.id && known.state === "ended"))
+                    ) {
+                      return;
+                    }
+                    agentTurn = notice;
+                    const context = yield* Ref.get(activeTurn);
+                    if (context !== null) yield* rearmDeferredFinalize(context);
+                  }),
+                ).pipe(Effect.asVoid),
               applyBackgroundTaskMutation: (incoming) =>
                 runRuntimeCallbackAtGeneration(
                   handlerGeneration,
@@ -11656,6 +11707,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             Effect.gen(function* () {
               yield* Ref.update(continuationGeneration, (value) => value + 1);
               yield* Ref.set(stoppedRunQuarantine, true);
+              if (agentTurn !== null) agentTurn = { ...agentTurn, state: "ended" };
               agentBackgroundWork = null;
               holdExpiredCommandIds.clear();
               yield* Ref.set(wakeBuffer, []);
@@ -12728,6 +12780,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             Effect.onError(() => reportStartupPhase(undefined)),
           );
           yield* Ref.set(runtimeRestartRequired, false);
+          agentTurn = null;
           yield* Ref.set(activeSessionId, null);
           yield* Ref.set(resumedSessionAwaitingFirstPrompt, null);
           yield* Ref.set(activeSessionSetup, null);
@@ -14023,8 +14076,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           ) {
             return true;
           }
-          if (!postSettleContinuationEnabled && !followsAgentWorkState) return false;
           const rootSessionId = yield* Ref.get(activeSessionId);
+          if (isAgentTurnOpen(rootSessionId) && (!activeForegroundTurn || active.promptSettled))
+            return true;
+          if (!postSettleContinuationEnabled && !followsAgentWorkState) return false;
           if (
             followsAgentWorkState &&
             rootSessionId !== null &&
@@ -14076,9 +14131,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 },
               }),
           hasPendingBackgroundWork: sessionHasPendingBackgroundWork,
-          ...(flavor.backgroundTasksEndWithProcess === true
-            ? { backgroundTasksEndWithProcess: true as const }
-            : {}),
+          // Closing the session cancels a parked agent turn, and its wait can outlast the idle pin
+          // cap. The cast is for exactOptionalPropertyTypes: unset reads as undefined.
+          get backgroundTasksEndWithProcess() {
+            const parked =
+              agentTurn?.state === "waiting" && isAgentTurnOpen(Ref.getUnsafe(activeSessionId));
+            return (flavor.backgroundTasksEndWithProcess ?? (parked || undefined)) as true;
+          },
           // Root-subscription probe: only T3's own trailing transcript reads. Replacement checks
           // (includeSubagents) keep the session-wide answer they used before this probe existed.
           hasPendingBackgroundWorkForThread: (providerThread, options) =>
