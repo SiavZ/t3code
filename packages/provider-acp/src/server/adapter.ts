@@ -3201,6 +3201,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ? undefined
             : flavor.extractSubagentUpdate?.(tool);
         let turnAttached = yield* Deferred.make<boolean>();
+        /** Ends every wait for a run: true when one attached, false when none will. */
+        const endTurnWait = Effect.fnUntraced(function* (attached: boolean) {
+          const waiting = turnAttached;
+          turnAttached = yield* Deferred.make<boolean>();
+          yield* Deferred.succeed(waiting, attached);
+        });
         const activeSessionId = yield* Ref.make<string | null>(null);
         // Tracks a session reopened via `session/resume` until its first non-continuation prompt.
         const resumedSessionAwaitingFirstPrompt = yield* Ref.make<string | null>(null);
@@ -7965,6 +7971,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const clearOwner = Effect.gen(function* () {
             if ((yield* Ref.get(continuationGeneration)) !== generation) return;
             yield* Ref.set(continuationRequested, false);
+            // No run will show the requests that wait for this one.
+            yield* endTurnWait(false);
             const ownedEndedIds = yield* Ref.getAndSet(
               activeContinuationEndedAwaitedIds,
               new Set(),
@@ -8436,8 +8444,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 if (yield* Ref.get(stoppedRunQuarantine)) return false;
                 if ((yield* Ref.get(activeTurn)) !== null) return null;
                 const sessionId = yield* Ref.get(activeSessionId);
+                // Read first: the offer can be dropped before it returns.
+                const attached = turnAttached;
                 if (sessionId !== null) yield* offerContinuationRun(sessionId);
-                return turnAttached;
+                return attached;
               }),
             );
             if (Option.isNone(waiting)) return yield* Effect.never;
@@ -9510,9 +9520,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const cancelPendingRuntimeRequests = Effect.fnUntraced(function* (
           options: { readonly stopMcpCalls: boolean } = { stopMcpCalls: true },
         ) {
-          const waiting = turnAttached;
-          turnAttached = yield* Deferred.make<boolean>();
-          yield* Deferred.succeed(waiting, false);
+          yield* endTurnWait(false);
           // session/cancel does not end the agent's MCP calls; T3 runs them, so it stops them.
           if (options.stopMcpCalls && runtimeMcpBridge !== undefined) {
             yield* runtimeMcpBridge.stopCalls;
@@ -13519,9 +13527,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 reconcileOutlivingSubagents(context, { allowIdle: false }),
               );
             }
-            const attached = turnAttached;
-            turnAttached = yield* Deferred.make<boolean>();
-            yield* Deferred.succeed(attached, true);
+            yield* endTurnWait(true);
             // Every attach ends the deferred-terminal contract, but only the
             // queued provider continuation owns wake traffic. A user turn may
             // start before that continuation and must leave its buffer intact.

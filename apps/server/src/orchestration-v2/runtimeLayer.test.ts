@@ -5908,13 +5908,31 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         );
         yield* Effect.addFinalizer(() => Effect.sync(() => get.mockRestore()));
       }
-      yield* orchestrator.dispatch(resume!);
-      // The resume stays dropped once that turn ends.
-      reportedTurnRunning = false;
-      yield* orchestrator.dispatch(resume!);
+      if (scenario === "agent-running") {
+        // The recovery worker rebuilds the command on every tick.
+        const tick = Effect.gen(function* () {
+          yield* TestClock.adjust("5 seconds");
+          const shell = (yield* orchestrator.getShellSnapshot()).threads.find(
+            (thread) => thread.id === threadId,
+          )!;
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          const command = limitRecoveryCommand(shell, true, nowMs);
+          if (command !== null) yield* orchestrator.dispatch(command);
+          return (yield* orchestrator.getThreadProjection(threadId)).runs.length;
+        });
+        for (let i = 0; i < 3; i++) assert.equal(yield* tick, before.runs.length);
+        // Once that turn ends without a run, the resume is sent: one tick renews its id, the next sends.
+        reportedTurnRunning = false;
+        assert.equal(yield* tick, before.runs.length);
+        assert.equal(yield* tick, before.runs.length + 1);
+        yield* tick;
+      } else {
+        yield* orchestrator.dispatch(resume!);
+        yield* orchestrator.dispatch(resume!);
+      }
       const after = yield* orchestrator.getThreadProjection(threadId);
       const resumes =
-        scenario === "resume" || scenario === "agent-waiting" || scenario === "auto-settle";
+        scenario === "resume" || scenario.startsWith("agent-") || scenario === "auto-settle";
       assert.lengthOf(after.runs, before.runs.length + (resumes ? 1 : 0));
       if (resumes) {
         assert.equal(after.runs.at(-1)?.status, "starting");

@@ -2248,7 +2248,17 @@ describe("AcpRegistryAdapter", () => {
             .eventsOf("turn_item.updated")
             .map((e) => e.turnItem)
             .findLast((item) => item.nativeItemRef?.nativeId?.endsWith("toolu_1"));
-        return { reg, ctrl, report, agentStart, agentEnd, settle, attach, texts, agentRow };
+        const ask = Effect.suspend(() =>
+          ctrl.requestPermission({
+            sessionId: ROOT,
+            toolCall: { toolCallId: "gated", title: "bash", kind: "execute", status: "pending" },
+            options: [
+              { optionId: "allow_once", name: "Allow", kind: "allow_once" },
+              { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+            ],
+          }),
+        ).pipe(Effect.forkScoped);
+        return { reg, ctrl, report, agentStart, agentEnd, settle, attach, texts, agentRow, ask };
       });
 
       it.effect.each([false, true])("shows its text and tools, another task running: %s", (busy) =>
@@ -2321,6 +2331,71 @@ describe("AcpRegistryAdapter", () => {
           assert.equal((yield* run.awaitTerminal()).status, "completed");
           assert.equal(t.agentRow()?.status, "completed");
           assert.lengthOf(t.reg.offers, 1);
+        }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect.each(["clearIfCurrent", "onRunEndedWithoutStarting"] as const)(
+        "cancels its permission request when the offered run never starts: %s",
+        (drop) =>
+          Effect.gen(function* () {
+            const t = yield* openReported();
+            yield* t.report("running");
+            const permission = yield* t.ask;
+            yield* TestClock.adjust("2 hours");
+            assert.lengthOf(t.reg.offers, 1);
+            assert.isUndefined(permission.pollUnsafe(), "a late run can still show it");
+            yield* t.reg.offers[0]![drop]!();
+            yield* t.settle;
+            assert.isDefined(permission.pollUnsafe());
+            assert.deepEqual(yield* Fiber.join(permission), { outcome: { outcome: "cancelled" } });
+            // The next request gets an offer of its own.
+            yield* t.ask;
+            yield* t.settle;
+            assert.lengthOf(t.reg.offers, 2);
+          }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect.each([false, true])(
+        "shows its permission request in a user turn that starts first, output held: %s",
+        (held) =>
+          Effect.gen(function* () {
+            const t = yield* openReported();
+            yield* t.report("running");
+            if (held) yield* emit(t.ctrl, u.chunk("Editing."));
+            const permission = yield* t.ask;
+            yield* t.settle;
+            const user = yield* t.reg.thread.startTurn("hello?");
+            const request = yield* user.awaitRequest();
+            yield* t.reg.offers[0]!.clearIfCurrent!();
+            yield* t.settle;
+            assert.isUndefined(permission.pollUnsafe(), "the user turn shows it");
+            yield* user.respond({ requestId: request.id, decision: "accept" });
+            assert.deepEqual(yield* Fiber.join(permission), {
+              outcome: { outcome: "selected", optionId: "allow_once" },
+            });
+          }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect("shows the rest of the turn after a late answer", () =>
+        Effect.gen(function* () {
+          const t = yield* openReported();
+          yield* t.report("running");
+          yield* emit(t.ctrl, u.chunk("Editing."));
+          const permission = yield* t.ask;
+          const run = yield* t.attach;
+          const request = yield* run.awaitRequest();
+          yield* TestClock.adjust("5 minutes");
+          yield* run.respond({ requestId: request.id, decision: "accept" });
+          assert.deepEqual(yield* Fiber.join(permission), {
+            outcome: { outcome: "selected", optionId: "allow_once" },
+          });
+          yield* emit(t.ctrl, u.chunk("Done."));
+          yield* t.settle;
+          assert.lengthOf(t.reg.harness.eventsOf("turn.terminal"), 1);
+          yield* t.report("ended");
+          yield* t.settle;
+          assert.equal((yield* run.awaitTerminal()).status, "completed");
+          assert.include(t.texts().join(""), "Done.");
         }).pipe(Effect.provide(layerTest)),
       );
 
