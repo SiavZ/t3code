@@ -4729,8 +4729,10 @@ describe("AcpAdapter", () => {
         assert.isTrue(yield* session.hasPendingBackgroundWork!);
         assert.isTrue(session.backgroundTasksEndWithProcess, "the idle pin cap must not close it");
         assert.isEmpty(acp.offers);
+        assert.isFalse(yield* session.isReportedTurnRunning!);
 
         yield* acp.report("running", 1n);
+        assert.isTrue(yield* session.isReportedTurnRunning!);
         assert.isUndefined(session.backgroundTasksEndWithProcess);
         const resumed = yield* acp.attach();
         yield* TestClock.adjust("10 minutes");
@@ -4739,6 +4741,7 @@ describe("AcpAdapter", () => {
         yield* TestClock.adjust("3 seconds");
         assert.equal((yield* resumed.awaitTerminal()).status, "completed");
         assert.isFalse(yield* session.hasPendingBackgroundWork!);
+        assert.isFalse(yield* session.isReportedTurnRunning!);
         assert.equal(acp.prompts(), 1);
       }).pipe(Effect.provide(layerTest)),
     );

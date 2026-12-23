@@ -2319,10 +2319,14 @@ export function acpPostSettleWakeEvidence(
   return true;
 }
 
-/** Still-running tool updates can outlast the quiet window; they must not offer completion wakes. */
+/**
+ * Still-running tool updates can outlast the quiet window; they must not offer completion wakes,
+ * unless they belong to a turn the agent reports open.
+ */
 function acpPostSettleContinuationOfferEvidence(
   notification: EffectAcpSchema.SessionNotification,
   flavor: Pick<AcpAdapterFlavor, "extractBackgroundToolMutation" | "normalizeToolCall"> = {},
+  agentTurnOpen = false,
 ): boolean {
   if (!acpPostSettleWakeEvidence(notification, flavor)) {
     return false;
@@ -2336,7 +2340,10 @@ function acpPostSettleContinuationOfferEvidence(
       if (event._tag !== "ToolCallUpdated") return false;
       // Grok monitor start ACKs say completed while the task is still running.
       const toolCall = flavor.normalizeToolCall?.(event.toolCall) ?? event.toolCall;
-      return toolCall.status === "completed" || toolCall.status === "failed";
+      const status = toolStatus(toolCall.status);
+      return (
+        status === "completed" || status === "failed" || (agentTurnOpen && status === "running")
+      );
     });
   }
   return false;
@@ -8224,7 +8231,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               }
             }
           }
-          const backgroundWorkRunning = (yield* Ref.get(runningBackgroundTaskIds)).size > 0;
+          // The agent streams a turn it reports open, so its output is not a background task's.
+          const agentTurnOpen = isAgentTurnOpen(rootSessionId);
+          const backgroundWorkRunning =
+            (yield* Ref.get(runningBackgroundTaskIds)).size > 0 && !agentTurnOpen;
           const handledInTurnCount = (yield* Ref.get(handledBackgroundTaskIdsInActiveTurn)).size;
           // Chunks carry no task id: while an unpolled completion awaits its report, keep them.
           const isInTurnHandledAgentChatter =
@@ -8243,7 +8253,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* Ref.update(wakeBuffer, (current) => [...current, notification]);
             buffered = true;
           }
-          if (!acpPostSettleContinuationOfferEvidence(notification, flavor)) {
+          if (!acpPostSettleContinuationOfferEvidence(notification, flavor, agentTurnOpen)) {
             return {
               buffered,
               offerContinuation: false,
@@ -14131,6 +14141,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 },
               }),
           hasPendingBackgroundWork: sessionHasPendingBackgroundWork,
+          isReportedTurnRunning: Ref.get(activeSessionId).pipe(
+            Effect.map((id) => isAgentTurnOpen(id) && agentTurn?.state === "running"),
+          ),
           // Closing the session cancels a parked agent turn, and its wait can outlast the idle pin
           // cap. The cast is for exactOptionalPropertyTypes: unset reads as undefined.
           get backgroundTasksEndWithProcess() {

@@ -2197,6 +2197,149 @@ describe("AcpRegistryAdapter", () => {
       }).pipe(Effect.provide(layerTest)),
     );
 
+    describe("a reported turn no prompt started", () => {
+      const openReported = Effect.fn("openReported")(function* () {
+        const reg = yield* openJcode({ onPrompt: () => Effect.succeed(END_TURN) });
+        const first = yield* reg.thread.startTurn("test prompt");
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* first.awaitTerminal()).status, "completed");
+        const ctrl = reg.controller();
+        const report = (state: string) =>
+          ctrl.emitExtNotification("_jcode/turn", {
+            sessionId: ROOT,
+            turn: { generation: "g", id: "7" },
+            state,
+          });
+        const agent = (status: string, extra: Record<string, unknown> = {}) =>
+          Effect.suspend(() =>
+            ctrl.emitExtNotification("_jcode/subagent", {
+              sessionId: ROOT,
+              subagentId: "toolu_1",
+              source: "tool",
+              toolName: "Task",
+              parentToolCallId: "toolu_1",
+              title: taskInput.description,
+              prompt: taskInput.prompt,
+              status,
+              ...extra,
+            }),
+          );
+        const agentStart = emit(
+          ctrl,
+          taskCall,
+          taskUpdate({ status: "in_progress", rawInput: taskInput }),
+        ).pipe(Effect.andThen(agent("running")));
+        const agentEnd = agent("completed", { result: "Two tests are flaky." }).pipe(
+          Effect.andThen(emit(ctrl, taskUpdate({ status: "completed" }))),
+        );
+        const settle = TestClock.adjust("10 seconds");
+        const attach = Effect.gen(function* () {
+          assert.lengthOf(reg.offers, 1);
+          const run = yield* reg.thread.startTurn("test prompt", reg.continuation);
+          yield* settle;
+          return run;
+        });
+        const texts = () =>
+          reg.harness
+            .eventsOf("message.updated")
+            .flatMap(({ message }) => (message.role === "assistant" ? [message.text] : []));
+        const agentRow = () =>
+          reg.harness
+            .eventsOf("turn_item.updated")
+            .map((e) => e.turnItem)
+            .findLast((item) => item.nativeItemRef?.nativeId?.endsWith("toolu_1"));
+        return { reg, ctrl, report, agentStart, agentEnd, settle, attach, texts, agentRow };
+      });
+
+      it.effect.each([false, true])("shows its text and tools, another task running: %s", (busy) =>
+        Effect.gen(function* () {
+          const t = yield* openReported();
+          if (busy) yield* task(t.ctrl, "running");
+          yield* t.report("running");
+          yield* emit(t.ctrl, u.chunk("Launching an agent."));
+          yield* t.agentStart;
+          yield* t.agentEnd;
+          yield* t.settle;
+          yield* t.attach;
+          assert.include(t.texts(), "Launching an agent.");
+          assert.equal(t.agentRow()?.status, "completed");
+        }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect("shows the reply it writes after starting its own background task", () =>
+        Effect.gen(function* () {
+          const t = yield* openReported();
+          yield* t.report("running");
+          yield* t.agentStart;
+          yield* task(t.ctrl, "running");
+          yield* t.agentEnd;
+          yield* emit(t.ctrl, u.chunk("The answer."));
+          yield* t.settle;
+          const run = yield* t.attach;
+          yield* t.report("ended");
+          yield* t.settle;
+          assert.equal((yield* run.awaitTerminal()).status, "completed");
+          assert.include(t.texts(), "The answer.");
+        }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect("keeps its output for its own run when a user message comes first", () =>
+        Effect.gen(function* () {
+          const t = yield* openReported();
+          yield* task(t.ctrl, "running");
+          yield* t.report("running");
+          yield* emit(t.ctrl, u.chunk("Launching an agent."));
+          yield* t.agentStart;
+          yield* t.agentEnd;
+          yield* t.settle;
+          const user = yield* t.reg.thread.startTurn("a user message");
+          yield* t.settle;
+          yield* t.report("ended");
+          yield* task(t.ctrl, "completed");
+          yield* t.settle;
+          assert.equal((yield* user.awaitTerminal()).status, "completed");
+          yield* t.attach;
+          assert.include(t.texts(), "Launching an agent.");
+          assert.equal(t.agentRow()?.status, "completed");
+        }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect("shows a running agent it opens with, and only once", () =>
+        Effect.gen(function* () {
+          const t = yield* openReported();
+          yield* t.report("running");
+          yield* emit(t.ctrl, taskCall);
+          yield* t.settle;
+          assert.isEmpty(t.reg.offers, "a pending tool has not started");
+          yield* t.agentStart;
+          yield* TestClock.adjust("10 minutes");
+          const run = yield* t.attach;
+          assert.equal(t.agentRow()?.status, "running");
+          yield* t.agentEnd;
+          yield* t.report("ended");
+          yield* t.settle;
+          assert.equal((yield* run.awaitTerminal()).status, "completed");
+          assert.equal(t.agentRow()?.status, "completed");
+          assert.lengthOf(t.reg.offers, 1);
+        }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect.each(["never reported", "ended"])("opens nothing when it is %s", (state) =>
+        Effect.gen(function* () {
+          const t = yield* openReported();
+          if (state === "ended") {
+            yield* t.report("running");
+            yield* t.report("ended");
+          }
+          yield* t.agentStart;
+          yield* task(t.ctrl, "running");
+          yield* emit(t.ctrl, u.chunk("chatter"));
+          yield* t.settle;
+          assert.isEmpty(t.reg.offers);
+        }).pipe(Effect.provide(layerTest)),
+      );
+    });
+
     it.effect("opens a run for a permission request jcode sends after the prompt settles", () =>
       Effect.gen(function* () {
         const reg = yield* openJcode({ onPrompt: () => Effect.succeed(END_TURN) });

@@ -5664,6 +5664,8 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
 it.layer(layerTest)("usage-limit recovery", (it) => {
   it.effect.each([
     "resume",
+    "agent-running",
+    "agent-waiting",
     "archive",
     "stop",
     "manual-snooze",
@@ -5896,10 +5898,23 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         });
       }
       const before = yield* orchestrator.getThreadProjection(threadId);
+      let reportedTurnRunning = scenario === "agent-running";
+      if (scenario === "agent-running" || scenario === "agent-waiting") {
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const get = vi.spyOn(sessions, "get").mockReturnValue(
+          Effect.succeedSome({
+            isReportedTurnRunning: Effect.sync(() => reportedTurnRunning),
+          } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime),
+        );
+        yield* Effect.addFinalizer(() => Effect.sync(() => get.mockRestore()));
+      }
       yield* orchestrator.dispatch(resume!);
+      // The resume stays dropped once that turn ends.
+      reportedTurnRunning = false;
       yield* orchestrator.dispatch(resume!);
       const after = yield* orchestrator.getThreadProjection(threadId);
-      const resumes = scenario === "resume" || scenario === "auto-settle";
+      const resumes =
+        scenario === "resume" || scenario === "agent-waiting" || scenario === "auto-settle";
       assert.lengthOf(after.runs, before.runs.length + (resumes ? 1 : 0));
       if (resumes) {
         assert.equal(after.runs.at(-1)?.status, "starting");

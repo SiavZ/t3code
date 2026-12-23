@@ -2152,6 +2152,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return false;
   });
 
+  const isReportedTurnRunning = Effect.fnUntraced(function* (
+    projection: Pick<OrchestrationV2ThreadProjection, "thread" | "providerThreads">,
+  ) {
+    const sessionId = projection.providerThreads.find(
+      (candidate) => candidate.id === projection.thread.activeProviderThreadId,
+    )?.providerSessionId;
+    if (sessionId == null) return false;
+    const session = yield* providerSessions
+      .get(sessionId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    return (
+      Option.isSome(session) &&
+      (yield* session.value.isReportedTurnRunning ?? Effect.succeed(false))
+    );
+  });
+
   // Runs in every command transaction; avoid reading thousands of finished leaf nodes.
   const readCommandProjection = (
     threadId: ThreadId,
@@ -8772,7 +8788,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.providerInstanceId !== run.providerInstanceId ||
         projection.runtimeRequests.some((request) => request.status === "pending") ||
         (projection.thread.snoozedUntil != null &&
-          DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now))
+          DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now)) ||
+        // The agent already continued the limited turn itself; a prompt would run it twice.
+        (yield* isReportedTurnRunning(projection))
       ) {
         yield* emit(
           events,
