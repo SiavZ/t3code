@@ -877,25 +877,38 @@ const make = Effect.gen(function* () {
     observe: Effect.fn("DelegateLaunches.observe")(function* (instanceId, item, context) {
       const timing = retryAt(item, context?.rateLimited === true, context?.timedRetries);
       if (!timing) return;
-      const modelCooldown = context?.modelCooldown;
       const { at, until } = timing;
+      const now = yield* Clock.currentTimeMillis;
+      const restoring = "resetAt" in item;
+      const model = restoring ? item.model : context?.model;
+      // Jcode merges every account's windows without naming the one a route bills,
+      // so a limit can only hold its own route, for the reset it reported.
+      const jcodeRoute = model?.startsWith("jcode-route:") ? model : undefined;
+      const modelCooldown =
+        context?.modelCooldown ??
+        (jcodeRoute && timing.reset > now
+          ? {
+              model: jcodeRoute,
+              resetAt: DateTime.formatIso(DateTime.makeUnsafe(timing.reset)),
+            }
+          : undefined);
       const reset = modelCooldown
         ? Date.parse(modelCooldown.accountResetAt ?? "") || 0
         : timing.reset;
-      const now = yield* Clock.currentTimeMillis;
-      const restoring = "resetAt" in item;
+      if (restoring && jcodeRoute && !modelCooldown) return;
       const instance = restoring ? yield* instances.getInstance(instanceId) : undefined;
       // Claude can report a known account limit alongside an undated model limit.
       if (restoring && !item.resetAt && instance?.driverKind !== "claudeAgent") return;
       const checkQuota =
-        restoring ||
-        reset > now ||
-        modelCooldown?.accountResetAt === null ||
-        (!modelCooldown && "failure" in item && item.failure.class === "usage_limit");
+        !jcodeRoute &&
+        (restoring ||
+          reset > now ||
+          modelCooldown?.accountResetAt === null ||
+          (!modelCooldown && "failure" in item && item.failure.class === "usage_limit"));
       const snapshots = providers ? yield* providers.getProviders : [];
       const { latest, sources } = yield* accountSnapshots(snapshots);
       const source = sources.get(instanceId) ?? (yield* accountKey(instanceId));
-      const key = launchKey(source.key, restoring ? item.model : context?.model);
+      const key = launchKey(source.key, model);
       const current = latest.get(key);
       const account = accountFor(key);
       for (const report of current ?? []) updateLogin(account, report);
