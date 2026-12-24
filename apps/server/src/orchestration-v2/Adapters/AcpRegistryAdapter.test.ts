@@ -2521,6 +2521,113 @@ describe("AcpRegistryAdapter", () => {
         }).pipe(Effect.provide(layerTest)),
       );
 
+      // The reader handles `ended` inline and queues the request, so `ended` can overtake it.
+      it.effect.each(["before the run", "while the run is open", "after the run closed"])(
+        "cancels a request that comes after it ended, %s",
+        (when) =>
+          Effect.gen(function* () {
+            const t = yield* openReported();
+            yield* t.report("running");
+            yield* emit(t.ctrl, u.chunk("Editing."));
+            yield* t.settle;
+            if (when !== "before the run") yield* t.attach;
+            yield* t.report("ended");
+            if (when === "after the run closed") yield* t.settle;
+            const permission = yield* t.ask;
+            const question = yield* Effect.suspend(() =>
+              t.ctrl.requestElicitation({
+                sessionId: ROOT,
+                message: "Which one?",
+                mode: "form",
+                requestedSchema: { type: "object", properties: { q1: { type: "string" } } },
+              }),
+            ).pipe(Effect.forkScoped);
+            yield* t.settle;
+            if (when === "before the run") yield* t.attach;
+            assert.isDefined(permission.pollUnsafe(), "permission answered");
+            assert.isDefined(question.pollUnsafe(), "question answered");
+            assert.deepEqual(yield* Fiber.join(permission), { outcome: { outcome: "cancelled" } });
+            assert.deepEqual(yield* Fiber.join(question), { action: "cancel" });
+            assert.isEmpty(t.reg.harness.eventsOf("runtime_request.updated"));
+            assert.lengthOf(t.reg.offers, 1);
+            assert.lengthOf(t.reg.harness.eventsOf("turn.terminal"), 2);
+          }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect("still shows the request of the next turn after one ended", () =>
+        Effect.gen(function* () {
+          const t = yield* openReported();
+          yield* t.report("running", "7");
+          yield* t.report("ended", "7");
+          yield* t.report("running", "8");
+          const permission = yield* t.ask;
+          yield* t.settle;
+          yield* (yield* t.attach).awaitRequest();
+          assert.isUndefined(permission.pollUnsafe());
+        }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect("still shows a request inside a prompt when the last reported turn ended", () =>
+        Effect.gen(function* () {
+          let prompts = 0;
+          const reg = yield* openJcode({
+            onPrompt: Effect.fn("jcode.askAfterEnded")(function* (_p, _o, ctrl) {
+              if (++prompts === 1) return END_TURN;
+              yield* ctrl
+                .requestPermission({
+                  sessionId: ROOT,
+                  toolCall: { toolCallId: "gated", title: "bash", kind: "execute" },
+                  options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+                })
+                .pipe(Effect.orDie);
+              return END_TURN;
+            }),
+          });
+          yield* reg.thread.startTurn("test prompt");
+          yield* TestClock.adjust("3 seconds");
+          for (const state of ["running", "ended"]) {
+            yield* reg.controller().emitExtNotification("_jcode/turn", {
+              sessionId: ROOT,
+              turn: { generation: "g", id: "7" },
+              state,
+            });
+          }
+          const run = yield* reg.thread.startTurn("next prompt");
+          const request = yield* run.awaitRequest();
+          yield* run.respond({ requestId: request.id, decision: "accept" });
+          yield* TestClock.adjust("10 seconds");
+          assert.equal((yield* run.awaitTerminal()).status, "completed");
+        }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect("shows a request it sends before the first turn in that turn", () =>
+        Effect.gen(function* () {
+          const reg = yield* openJcode({ onPrompt: () => Effect.succeed(END_TURN) });
+          const ctrl = reg.controller();
+          yield* ctrl.emitExtNotification("_jcode/turn", {
+            sessionId: ROOT,
+            turn: { generation: "g", id: "7" },
+            state: "running",
+          });
+          const permission = yield* ctrl
+            .requestPermission({
+              sessionId: ROOT,
+              toolCall: { toolCallId: "gated", title: "bash", kind: "execute" },
+              options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+            })
+            .pipe(Effect.forkScoped);
+          yield* TestClock.adjust("10 seconds");
+          assert.isEmpty(reg.offers, "no turn has set a route yet");
+          assert.isUndefined(permission.pollUnsafe());
+          const run = yield* reg.thread.startTurn("hello?");
+          const request = yield* run.awaitRequest();
+          yield* run.respond({ requestId: request.id, decision: "accept" });
+          assert.deepEqual(yield* Fiber.join(permission), {
+            outcome: { outcome: "selected", optionId: "allow_once" },
+          });
+        }).pipe(Effect.provide(layerTest)),
+      );
+
       it.effect.each(["never reported", "ended"])("opens nothing when it is %s", (state) =>
         Effect.gen(function* () {
           const t = yield* openReported();

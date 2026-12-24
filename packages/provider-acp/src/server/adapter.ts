@@ -8442,6 +8442,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               generation,
               Effect.gen(function* () {
                 if (yield* Ref.get(stoppedRunQuarantine)) return false;
+                // Late from a turn that ended: a newer turn reports itself before it asks.
+                if (agentTurn?.state === "ended" && pendingWirePrompts.size === 0) return false;
                 if ((yield* Ref.get(activeTurn)) !== null) return null;
                 const sessionId = yield* Ref.get(activeSessionId);
                 // Read first: the offer can be dropped before it returns.
