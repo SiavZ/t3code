@@ -10730,6 +10730,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       return;
                     }
                     agentTurn = notice;
+                    // The agent ignores answers to an ended turn's requests, and they pin the run.
+                    if (notice.state === "ended") {
+                      yield* cancelPendingRuntimeRequests({ stopMcpCalls: false });
+                    }
                     const context = yield* Ref.get(activeTurn);
                     if (context !== null) yield* rearmDeferredFinalize(context);
                   }),

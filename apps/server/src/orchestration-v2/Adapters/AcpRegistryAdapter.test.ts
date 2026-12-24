@@ -2204,10 +2204,10 @@ describe("AcpRegistryAdapter", () => {
         yield* TestClock.adjust("3 seconds");
         assert.equal((yield* first.awaitTerminal()).status, "completed");
         const ctrl = reg.controller();
-        const report = (state: string) =>
+        const report = (state: string, id = "7") =>
           ctrl.emitExtNotification("_jcode/turn", {
             sessionId: ROOT,
-            turn: { generation: "g", id: "7" },
+            turn: { generation: "g", id },
             state,
           });
         const agent = (status: string, extra: Record<string, unknown> = {}) =>
@@ -2396,6 +2396,128 @@ describe("AcpRegistryAdapter", () => {
           yield* t.settle;
           assert.equal((yield* run.awaitTerminal()).status, "completed");
           assert.include(t.texts().join(""), "Done.");
+        }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect.each([true, false])("cancels its open request when it ends, shown: %s", (shown) =>
+        Effect.gen(function* () {
+          const t = yield* openReported();
+          yield* t.report("running");
+          yield* emit(t.ctrl, u.chunk("Editing."));
+          const permission = yield* t.ask;
+          yield* t.settle;
+          if (shown) yield* (yield* t.attach).awaitRequest();
+          yield* t.report("ended");
+          yield* t.settle;
+          assert.isDefined(permission.pollUnsafe(), "answered");
+          assert.deepEqual(yield* Fiber.join(permission), { outcome: { outcome: "cancelled" } });
+          if (!shown) yield* t.attach;
+          const closed = t.reg.harness.eventsOf("turn.terminal");
+          assert.deepEqual(
+            closed.map((e) => e.status),
+            ["completed", "completed"],
+          );
+          assert.include(t.texts(), "Editing.");
+          assert.equal(
+            t.reg.harness.eventsOf("runtime_request.updated").at(-1)?.runtimeRequest.status,
+            shown ? "cancelled" : undefined,
+          );
+        }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect("cancels its open question when it ends", () =>
+        Effect.gen(function* () {
+          const t = yield* openReported();
+          yield* t.report("running");
+          const question = yield* Effect.suspend(() =>
+            t.ctrl.requestElicitation({
+              sessionId: ROOT,
+              message: "Which one?",
+              mode: "form",
+              requestedSchema: { type: "object", properties: { q1: { type: "string" } } },
+            }),
+          ).pipe(Effect.forkScoped);
+          yield* t.settle;
+          const run = yield* t.attach;
+          assert.isUndefined(question.pollUnsafe());
+          assert.lengthOf(t.reg.harness.eventsOf("runtime_request.updated"), 1);
+          yield* t.report("ended");
+          yield* t.settle;
+          assert.isDefined(question.pollUnsafe(), "answered");
+          assert.deepEqual(yield* Fiber.join(question), { action: "cancel" });
+          assert.equal((yield* run.awaitTerminal()).status, "completed");
+        }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect.each([true, false])(
+        "keeps a newer turn's request when an older turn ends late, shown: %s",
+        (shown) =>
+          Effect.gen(function* () {
+            const t = yield* openReported();
+            yield* t.report("running", "7");
+            yield* t.report("running", "8");
+            const permission = yield* t.ask;
+            yield* t.settle;
+            const early = shown ? yield* t.attach : undefined;
+            yield* t.report("ended", "7");
+            yield* t.settle;
+            assert.isUndefined(permission.pollUnsafe());
+            const run = early ?? (yield* t.attach);
+            const request = yield* run.awaitRequest();
+            yield* run.respond({ requestId: request.id, decision: "accept" });
+            assert.deepEqual(yield* Fiber.join(permission), {
+              outcome: { outcome: "selected", optionId: "allow_once" },
+            });
+          }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect("cancels a request left open in a user prompt whose own turn ends", () =>
+        Effect.gen(function* () {
+          const asked = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+          const end = yield* Deferred.make<void>();
+          const respond = yield* Deferred.make<void>();
+          const report = (ctrl: FakeAcpRuntimeController, state: string) =>
+            ctrl.emitExtNotification("_jcode/turn", {
+              sessionId: ROOT,
+              turn: { generation: "g", id: "7" },
+              state,
+            });
+          const reg = yield* openJcode({
+            onPrompt: Effect.fn("jcode.endedPrompt")(function* (_p, _o, ctrl) {
+              yield* report(ctrl, "running");
+              yield* Deferred.succeed(
+                asked,
+                yield* ctrl
+                  .requestPermission({
+                    sessionId: ROOT,
+                    toolCall: { toolCallId: "gated", title: "bash", kind: "execute" },
+                    options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+                  })
+                  .pipe(Effect.forkDetach),
+              );
+              yield* Deferred.await(end);
+              yield* report(ctrl, "ended");
+              yield* Deferred.await(respond);
+              return END_TURN;
+            }),
+          });
+          const run = yield* reg.thread.startTurn("test prompt");
+          const permission = yield* Deferred.await(asked);
+          yield* run.awaitRequest();
+          yield* Deferred.succeed(end, undefined);
+          yield* TestClock.adjust("10 seconds");
+          const terminals = () => reg.harness.eventsOf("turn.terminal").length;
+          const beforeResponse = [permission.pollUnsafe() !== undefined, terminals()];
+          yield* Deferred.succeed(respond, undefined);
+          yield* TestClock.adjust("10 minutes");
+          const afterResponse = [permission.pollUnsafe() !== undefined, terminals()];
+          assert.deepEqual(
+            { beforeResponse, afterResponse },
+            {
+              beforeResponse: [true, 0],
+              afterResponse: [true, 1],
+            },
+          );
         }).pipe(Effect.provide(layerTest)),
       );
 
