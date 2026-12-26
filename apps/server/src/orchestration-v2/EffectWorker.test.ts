@@ -202,7 +202,7 @@ it.effect.each([
     shared: false,
   },
   { name: "of another ACP agent", restored: false, models: ["a", "b"], shared: true },
-])("a usage limit $name holds only the jcode route that hit it", ({ restored, models, shared }) => {
+])("quota waits skip jcode routes ($name)", ({ restored, models, shared }) => {
   const instance = ProviderInstanceId.make("acp");
   const driver = ProviderDriverKind.make("acpRegistry");
   // The merged windows name accounts, never the account a route bills.
@@ -273,13 +273,21 @@ it.effect.each([
             model: limitedRoute,
           });
       const started: string[] = [];
+      const waits: string[] = [];
       const start = (id: string, model: string) =>
         launches
           .acquire(
             instance,
             threadId,
             RunAttemptId.make(id),
-            { capacity: 2, release: Effect.void },
+            {
+              capacity: 2,
+              release: Effect.void,
+              reportQuotaWait: (resetAt) =>
+                Effect.sync(() => {
+                  waits.push(id + " " + resetAt);
+                }),
+            },
             model,
           )
           .pipe(
@@ -288,17 +296,19 @@ it.effect.each([
             Effect.scoped,
             Effect.forkScoped,
           );
-      yield* start("limited", limitedRoute);
-      yield* start("other", otherRoute);
-      yield* TestClock.adjust(1);
-      assert.deepEqual(started, shared ? [] : ["other"]);
-
+      const limited = yield* start("limited", limitedRoute);
+      const other = yield* start("other", otherRoute);
       if (!shared) {
+        yield* Fiber.join(limited);
+        yield* Fiber.join(other);
+        assert.deepEqual(started, ["limited", "other"]);
+        assert.deepEqual(waits, []);
+        started.length = 0;
         // The exhausted account's window moves on; neither route inherits it.
         yield* Queue.offer(snapshots, [snapshot(2_000, 120_000)]);
         yield* TestClock.adjust(1_000);
         yield* Fiber.join(yield* start("after-refresh", otherRoute));
-        assert.deepEqual(started, ["other", "after-refresh"]);
+        assert.deepEqual(started, ["after-refresh"]);
         // An undated limit has no deadline to borrow from another account either.
         const { resetAt: _resetAt, ...undated } = failure.failure;
         yield* launches.observe(
@@ -309,15 +319,19 @@ it.effect.each([
         yield* Queue.offer(snapshots, [snapshot(3_000, 120_000)]);
         yield* start("shared-pressure", "jcode-route:c");
         yield* TestClock.adjust(1_999);
-        assert.deepEqual(started, ["other", "after-refresh"]);
+        assert.deepEqual(started, ["after-refresh"]);
         yield* TestClock.adjust(1);
-        assert.deepEqual(started, ["other", "after-refresh", "shared-pressure"]);
-        started.length = 0;
+        assert.deepEqual(started, ["after-refresh", "shared-pressure"]);
+        return;
       }
       const now = DateTime.toEpochMillis(yield* DateTime.now);
       yield* TestClock.adjust(59_999 - now);
       assert.deepEqual(started, []);
       yield* TestClock.adjust(1);
+      assert.deepEqual(waits, [
+        "limited " + failure.failure.resetAt,
+        "other " + failure.failure.resetAt,
+      ]);
       assert.strictEqual(started[0], "limited");
     }).pipe(
       Effect.provide(
