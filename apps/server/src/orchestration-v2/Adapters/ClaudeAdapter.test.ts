@@ -4403,16 +4403,14 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
 
       // Refused settings leave the turn on the steer's model with those it already had.
       const wide = { id: "contextWindow", value: "1m" };
-      const hPartial = yield* makeClaudeHarness({
-        modelSelection: {
-          ...opus,
-          options: [
-            { id: "effort", value: "low" },
-            { id: "fastMode", value: true },
-          ],
-        },
-        query,
-      });
+      const effortOpus: ModelSelection = {
+        ...opus,
+        options: [
+          { id: "effort", value: "low" },
+          { id: "fastMode", value: true },
+        ],
+      };
+      const hPartial = yield* makeClaudeHarness({ modelSelection: effortOpus, query });
       const partial = yield* hPartial.startTurn("Run the slow build.");
       // The server retries a failed steer; the switch is still reported once.
       for (const text of ["Use Sonnet.", "Use Sonnet."]) {
@@ -4450,6 +4448,113 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         { model: "claude-sonnet-4-6[1m]" },
         { effortLevel: "medium", fastMode: null, ultracode: null },
       ]);
+
+      // A fallback keeps the effort applied since the turn started, so a later refusal reports it.
+      const sessionFallback = () =>
+        F.raw({
+          type: "system",
+          subtype: "model_refusal_fallback",
+          trigger: "refusal",
+          direction: "retry",
+          scope: "session",
+          original_model: "claude-opus-5-5",
+          fallback_model: "claude-opus-4-8",
+          request_id: null,
+          content: "Switched to Claude Opus 4.8",
+        });
+      const hFallback = yield* makeClaudeHarness({ modelSelection: opus, query });
+      const fallen = yield* hFallback.startTurn("Run the slow build.");
+      const lowOpus: ModelSelection = { ...opus, options: [{ id: "effort", value: "low" }] };
+      yield* hFallback.runtime.applyModelSelection!({
+        providerThread: hFallback.providerThread,
+        modelSelection: lowOpus,
+      });
+      yield* hFallback.claude.emitAndWait(sessionFallback());
+      yield* hFallback
+        .steerTurn(fallen, "Use Sonnet.", { modelSelection: effort("medium") })
+        .pipe(Effect.flip);
+      yield* hFallback.finishTurn();
+      assert.deepEqual(
+        hFallback.harness
+          .eventsOf("thread_model_selection.updated")
+          .map((e) => [e.runAttemptId, e.liveSelection ?? e.modelChange]),
+        [
+          [fallen.attemptId, lowOpus],
+          [fallen.attemptId, { from: "claude-opus-5-5", to: "claude-opus-4-8" }],
+          [fallen.attemptId, effort("low")],
+        ],
+      );
+
+      // A wake's run reports what the process ran it on, not the pick it was started with.
+      const sonnetWrites = (effortLevel: string, model = "claude-sonnet-4-6") => [
+        { model },
+        { effortLevel, fastMode: null, ultracode: null },
+      ];
+      const refusedWrites = sonnetWrites("medium", "claude-sonnet-4-6[1m]");
+      for (const { pickedMidTurn, pick, ran, before, after } of [
+        {
+          // Applied when the turn settled, except for the settings Claude Code refused.
+          pickedMidTurn: true,
+          pick: { ...sonnet, options: [{ id: "effort", value: "medium" }, wide] },
+          ran: { ...sonnet, options: [wide, { id: "effort", value: "low" }] },
+          before: refusedWrites,
+          after: [...refusedWrites, ...refusedWrites],
+        },
+        {
+          // Too late for the wake in flight, so it applies once that wake settles.
+          pickedMidTurn: false,
+          pick: sonnet,
+          ran: effortOpus,
+          before: [],
+          after: sonnetWrites("high"),
+        },
+      ]) {
+        const h = yield* makeClaudeHarness({ modelSelection: effortOpus, query });
+        yield* h.startTurn("Kick off.");
+        if (pickedMidTurn) {
+          yield* h.runtime.applyModelSelection!({
+            providerThread: h.providerThread,
+            modelSelection: pick,
+          });
+        }
+        yield* h.claude.emitAll([wakeTaskStarted, turnOneResult]);
+        yield* h.awaitTerminal(1);
+        yield* h.claude.emitAndWait(wakeNotification);
+        yield* h.claude.emitAndWait(F.init({ permissionMode: "bypassPermissions" }));
+        yield* h.awaitContinuation(1);
+        const wake = yield* h.startWakeTurn("Background task completed.", { modelSelection: pick });
+        // Reported while the wake still runs: the server drops reports for a finished run.
+        assert.lengthOf(h.harness.terminals(), 1);
+        assert.deepEqual(
+          h.harness
+            .eventsOf("thread_model_selection.updated")
+            .map((e) => [e.runAttemptId, e.liveSelection, e.modelChange, e.changes]),
+          [[wake.attemptId, ran, undefined, []]],
+        );
+        assert.deepEqual<unknown>(h.claude.selectionWrites(), before);
+        yield* h.claude.emitAndWait(wakeResult);
+        yield* h.awaitTerminal(2);
+        yield* h.claude.emitAndWait(F.bgTasksChanged([]));
+        assert.deepEqual<unknown>(h.claude.selectionWrites(), after);
+        assert.lengthOf(h.harness.eventsOf("thread_model_selection.updated"), 1);
+        assert.lengthOf(h.continuationRequests, 1);
+        assert.lengthOf(h.claude.offers(), 1);
+      }
+
+      // A pick waiting for the wake must not undo a fallback from the model it names.
+      const hHeld = yield* makeClaudeHarness({ modelSelection: lowOpus });
+      yield* hHeld.startTurn("Kick off.");
+      yield* hHeld.claude.emitAll([wakeTaskStarted, turnOneResult]);
+      yield* hHeld.awaitTerminal(1);
+      yield* hHeld.claude.emitAndWait(wakeNotification);
+      yield* hHeld.claude.emitAndWait(F.init({ permissionMode: "bypassPermissions" }));
+      yield* hHeld.awaitContinuation(1);
+      yield* hHeld.startWakeTurn("Background task completed.", { modelSelection: opus });
+      yield* hHeld.claude.emitAndWait(sessionFallback());
+      yield* hHeld.claude.emitAndWait(wakeResult);
+      yield* hHeld.awaitTerminal(2);
+      yield* hHeld.claude.emitAndWait(F.bgTasksChanged([]));
+      assert.deepEqual(hHeld.claude.selectionWrites(), []);
 
       const hWake = yield* makeClaudeHarness({ modelSelection: opus });
       yield* hWake.startTurn("Kick off.");

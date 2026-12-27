@@ -2538,6 +2538,19 @@ function claudeLiveSelectionFlagSettings(
   };
 }
 
+/** What a process runs on: `modelSelection` holds only what Claude Code accepted. */
+interface ClaudeLiveSelection extends CompiledClaudeModelSelection {
+  readonly modelSelection: ModelSelection;
+}
+
+const compileClaudeLiveSelection = (
+  modelSelection: ModelSelection,
+  catalog: ClaudeModelCatalog,
+): ClaudeLiveSelection => ({
+  ...compileClaudeModelSelection(modelSelection, catalog),
+  modelSelection,
+});
+
 /** `requested` when only its model applied: the process keeps the flag settings in `live`. */
 function claudeSelectionWithLiveFlags(
   requested: ModelSelection,
@@ -6020,9 +6033,9 @@ interface ClaudeLiveQueryContext {
   readonly query: ClaudeAgentSdkQuerySession;
   readonly queryPolicyKey: string;
   readonly queryPolicyKeyWithoutWorkspace: string;
-  selection: CompiledClaudeModelSelection;
+  selection: ClaudeLiveSelection;
   // A model change made during a turn; applied when the turn settles, before a wake can start.
-  pendingSelection: CompiledClaudeModelSelection | undefined;
+  pendingSelection: ClaudeLiveSelection | undefined;
   readonly program: string | undefined;
   readonly startedWithApiModelId: string;
   readonly closed: Deferred.Deferred<void, never>;
@@ -13388,12 +13401,21 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               if (from && to && from !== to && from === slug(liveQuery.selection.apiModelId)) {
                 // The CLI switched but kept its effort and settings: the next turn applies the thread's.
                 liveQuery.selection = {
-                  ...compileClaudeModelSelection(
-                    { ...selection, model: to },
+                  ...compileClaudeLiveSelection(
+                    claudeSelectionWithLiveFlags(
+                      { ...liveQuery.selection.modelSelection, model: to },
+                      liveQuery.selection,
+                      modelCatalog,
+                    ),
                     yield* routedCatalogFor(liveQuery),
                   ),
                   queryIdentity: "",
                 };
+                // A pick of the model Claude Code just left would undo the switch.
+                const { pendingSelection } = liveQuery;
+                if (pendingSelection && from === slug(pendingSelection.apiModelId)) {
+                  liveQuery.pendingSelection = undefined;
+                }
                 autoCompactThresholds.delete(liveQuery.nativeThreadId);
                 autoCompactThresholdReads.delete(context);
                 yield* emitProviderEvent({
@@ -15387,7 +15409,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
         const applySelectionLiveUnlocked = Effect.fnUntraced(function* (
           live: ClaudeLiveQueryContext,
-          selection: CompiledClaudeModelSelection,
+          selection: ClaudeLiveSelection,
         ) {
           live.pendingSelection = undefined;
           // Preserve launcher-selected models unless the model changed or a failed update left it unknown.
@@ -15401,6 +15423,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       live.selection = {
                         ...live.selection,
                         apiModelId: selection.apiModelId,
+                        modelSelection: claudeSelectionWithLiveFlags(
+                          selection.modelSelection,
+                          live.selection,
+                          modelCatalog,
+                        ),
                         queryIdentity: "",
                       };
                     }),
@@ -15424,46 +15451,45 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           const turn = yield* Ref.get(activeTurn);
           if (turn !== null) autoCompactThresholdReads.delete(turn);
         });
-        const applySelectionLive = (
+        const applySelectionLive = (live: ClaudeLiveQueryContext, selection: ClaudeLiveSelection) =>
+          selectionApplyLock.withPermits(1)(applySelectionLiveUnlocked(live, selection));
+
+        const reportLiveSelection = (
+          { threadId, attemptId, modelSelection }: ProviderAdapter.ProviderAdapterTurnInput,
           live: ClaudeLiveQueryContext,
-          selection: CompiledClaudeModelSelection,
-        ) => selectionApplyLock.withPermits(1)(applySelectionLiveUnlocked(live, selection));
+        ) =>
+          emitProviderEvent({
+            type: "thread_model_selection.updated",
+            driver: CLAUDE_PROVIDER,
+            threadId,
+            instanceId: modelSelection.instanceId,
+            runAttemptId: attemptId,
+            liveSelection: live.selection.modelSelection,
+            changes: [],
+          });
 
         // Reported only once applied, so subagents inherit it even after a newer pick on the thread.
         const applySelectionToTurn = Effect.fnUntraced(function* (
           live: ClaudeLiveQueryContext,
-          selection: CompiledClaudeModelSelection,
-          requested: ModelSelection,
+          selection: ClaudeLiveSelection,
         ) {
           const turn = yield* Ref.get(activeTurn);
-          const report = (liveSelection: ModelSelection) =>
-            turn === null
-              ? Effect.void
-              : emitProviderEvent({
-                  type: "thread_model_selection.updated",
-                  driver: CLAUDE_PROVIDER,
-                  threadId: turn.input.threadId,
-                  instanceId: turn.input.modelSelection.instanceId,
-                  runAttemptId: turn.input.attemptId,
-                  liveSelection,
-                  changes: [],
-                });
+          const report = () =>
+            turn === null ? Effect.void : reportLiveSelection(turn.input, live);
           const { apiModelId } = live.selection;
           yield* applySelectionLiveUnlocked(live, selection).pipe(
             Effect.onError(() =>
-              live.selection.apiModelId === apiModelId
-                ? Effect.void
-                : report(claudeSelectionWithLiveFlags(requested, live.selection, modelCatalog)),
+              live.selection.apiModelId === apiModelId ? Effect.void : report(),
             ),
           );
-          yield* report(requested);
+          yield* report();
         }, selectionApplyLock.withPermits(1));
 
         // Runs while a wake may be in flight; a failed or unanswered apply must not cost it.
         // The cleared identity makes the next turn retry.
         const applySelectionBeforeWake = (
           live: ClaudeLiveQueryContext,
-          selection: CompiledClaudeModelSelection,
+          selection: ClaudeLiveSelection,
         ) =>
           applySelectionLive(live, selection).pipe(
             Effect.timeoutOrElse({
@@ -15541,19 +15567,22 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             !existing.stopping &&
             isClaudeProviderContinuationTurn(turnInput)
           ) {
-            const continuationSelection = compileClaudeModelSelection(
+            const continuationSelection = compileClaudeLiveSelection(
               turnInput.modelSelection,
               yield* routedCatalogFor(existing),
             );
             yield* awaitSelectionApply;
-            if (
-              existing.selection.queryIdentity !== continuationSelection.queryIdentity &&
-              canApplyClaudeSelectionLive(existing.selection, continuationSelection) &&
-              (existing.selection.apiModelId === continuationSelection.apiModelId ||
-                existing.openedPermissionMode === queryPolicy.permissionMode)
-            ) {
-              // The wake is already in flight on the process's model; this applies to later wakes.
-              yield* applySelectionBeforeWake(existing, continuationSelection);
+            if (existing.selection.queryIdentity !== continuationSelection.queryIdentity) {
+              // The wake is already in flight on the process's selection, so its run reports that
+              // one and the pick waits for the wake to settle.
+              yield* reportLiveSelection(turnInput, existing);
+              if (
+                canApplyClaudeSelectionLive(existing.selection, continuationSelection) &&
+                (existing.selection.apiModelId === continuationSelection.apiModelId ||
+                  existing.openedPermissionMode === queryPolicy.permissionMode)
+              ) {
+                existing.pendingSelection = continuationSelection;
+              }
             }
             return existing;
           }
@@ -15629,7 +15658,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             turnInput.runtimePolicy.cwd,
             launchArgSettings,
           );
-          let compiledSelection = compileClaudeModelSelection(turnInput.modelSelection, catalog);
+          let compiledSelection = compileClaudeLiveSelection(turnInput.modelSelection, catalog);
           yield* awaitSelectionApply;
           // Once an update replaces the running CLI, a model other than the one
           // it started with moves to the new CLI unless background work is active.
@@ -15715,7 +15744,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               turnInput.runtimePolicy.cwd,
               launchArgSettings,
             );
-            compiledSelection = compileClaudeModelSelection(turnInput.modelSelection, catalog);
+            compiledSelection = compileClaudeLiveSelection(turnInput.modelSelection, catalog);
           }
 
           // Read before closing the live process so a bad path leaves it running.
@@ -16837,7 +16866,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const steerSelection =
               turnInput.modelSelection === undefined
                 ? undefined
-                : compileClaudeModelSelection(
+                : compileClaudeLiveSelection(
                     turnInput.modelSelection,
                     yield* routedCatalogFor(existing),
                   );
@@ -16899,9 +16928,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 currentTurn.appContextOffered = appContextOffered;
               }
             };
-            if (liveSteerSelection !== undefined && turnInput.modelSelection !== undefined) {
+            if (liveSteerSelection !== undefined) {
               // Before the steer is offered: the turn is on it even if the offer fails.
-              yield* applySelectionToTurn(existing, liveSteerSelection, turnInput.modelSelection);
+              yield* applySelectionToTurn(existing, liveSteerSelection);
             }
             // The turn can end while the message is prepared or the selection changes.
             // A steer offered then would start a new turn the orchestrator never
@@ -17836,7 +17865,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               yield* liveQueryForThread(providerThread).pipe(Effect.option),
             );
             if (live === undefined) return;
-            const selection = compileClaudeModelSelection(
+            const selection = compileClaudeLiveSelection(
               modelSelection,
               yield* routedCatalogFor(live),
             );
@@ -17856,7 +17885,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               return;
             }
             // A failed update clears the live identity, so the next turn applies the selection again.
-            yield* applySelectionToTurn(live, selection, modelSelection).pipe(
+            yield* applySelectionToTurn(live, selection).pipe(
               Effect.catch((cause) =>
                 Effect.logWarning("orchestration-v2.claude-live-selection-failed", { cause }),
               ),
