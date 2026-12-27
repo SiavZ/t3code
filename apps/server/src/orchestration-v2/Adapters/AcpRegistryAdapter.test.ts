@@ -2197,6 +2197,147 @@ describe("AcpRegistryAdapter", () => {
       }).pipe(Effect.provide(layerTest)),
     );
 
+    describe("a message while a follow-up run is open", () => {
+      // JCode answers `no_active_turn` whenever no prompt is open, also while the turn really runs.
+      const openFollowUp = Effect.fn("openFollowUp")(function* () {
+        const prompts: Array<string> = [];
+        const reg = yield* openJcode({
+          onPrompt: Effect.fn("jcode.prompt")(function* (payload, _o, ctrl) {
+            prompts.push(JSON.stringify(payload.prompt));
+            if (prompts.length === 1) return END_TURN;
+            // The message replaces a parked turn: its end comes first, then the message's own turn.
+            yield* report(ctrl, "ended");
+            yield* report(ctrl, "running", "3");
+            yield* emit(ctrl, u.chunk("Did that instead."));
+            yield* report(ctrl, "ended", "3");
+            return END_TURN;
+          }),
+          onRequest: () => declined(),
+        });
+        const first = yield* reg.thread.startTurn("test prompt");
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* first.awaitTerminal()).status, "completed");
+        yield* report(reg.controller(), "running");
+        yield* emit(reg.controller(), u.chunk("Checking the result."));
+        yield* Queue.take(reg.offered);
+        const followUp = yield* reg.thread.startTurn("test prompt", reg.continuation);
+        yield* reg.awaitMarker("follow-up started");
+        const runs = () => reg.harness.eventsOf("turn.terminal").map((e) => e.status);
+        return { reg, prompts, followUp, runs };
+      });
+      const report = (ctrl: FakeAcpRuntimeController, state: string, id = "2") =>
+        ctrl.emitExtNotification("_jcode/turn", {
+          sessionId: ROOT,
+          turn: { generation: "g", id },
+          state,
+          ...(state === "waiting" ? { retryAfterSecs: 18_000 } : {}),
+        });
+      const decline = (run: Pick<AdapterHarness.TurnHandle, "steer">) =>
+        Effect.flip(run.steer("do something else")).pipe(
+          Effect.tap((error) =>
+            Effect.sync(() =>
+              assert.deepInclude(error, { _tag: "ProviderAdapterSteerDeclinedError" }),
+            ),
+          ),
+        );
+
+      it.effect.each(["parked", "running, parks later"])("replaces the retry once, %s", (when) =>
+        Effect.gen(function* () {
+          const { reg, prompts, followUp, runs } = yield* openFollowUp();
+          if (when === "parked") yield* report(reg.controller(), "waiting");
+          yield* decline(followUp);
+          if (when !== "parked") {
+            // The turn runs a silent tool, so the message stays behind it.
+            yield* TestClock.adjust("31 seconds");
+            assert.deepEqual(runs(), ["completed"], "a running turn keeps its run");
+            yield* report(reg.controller(), "waiting");
+          }
+          yield* TestClock.adjust("3 seconds");
+          assert.deepEqual(runs(), ["completed", "completed"], "the run makes way");
+          const next = yield* reg.thread.startTurn("do something else");
+          yield* TestClock.adjust("3 seconds");
+          assert.equal((yield* next.awaitTerminal()).status, "completed");
+          yield* TestClock.adjust("5 hours");
+          assert.lengthOf(prompts, 2);
+          assert.lengthOf(reg.offers, 1);
+          assert.lengthOf(runs(), 3);
+          assert.isFalse(yield* reg.harness.session.hasPendingBackgroundWork!);
+        }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect("keeps the run of a turn that resumes, and shows a later resume once", () =>
+        Effect.gen(function* () {
+          const { reg, prompts, followUp, runs } = yield* openFollowUp();
+          yield* report(reg.controller(), "waiting");
+          yield* decline(followUp);
+          yield* TestClock.adjust("1 second");
+          yield* report(reg.controller(), "running");
+          yield* TestClock.adjust("10 minutes");
+          assert.deepEqual(runs(), ["completed"], "it runs again");
+
+          yield* report(reg.controller(), "waiting");
+          yield* TestClock.adjust("3 seconds");
+          assert.lengthOf(runs(), 2);
+          // The message was withdrawn, so jcode's retry goes on and needs a run of its own.
+          yield* report(reg.controller(), "running");
+          yield* emit(reg.controller(), u.chunk("All tests pass."));
+          yield* Queue.take(reg.offered);
+          const resumed = yield* reg.thread.startTurn("test prompt", reg.continuation);
+          yield* report(reg.controller(), "ended");
+          yield* TestClock.adjust("3 seconds");
+          assert.equal((yield* resumed.awaitTerminal()).status, "completed");
+          assert.lengthOf(prompts, 1);
+          assert.lengthOf(reg.offers, 2);
+        }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect("keeps the run for Stop, an open permission and T3's own notices", () =>
+        Effect.gen(function* () {
+          const { reg, followUp, runs } = yield* openFollowUp();
+          yield* report(reg.controller(), "waiting");
+          const { id } = yield* followUp.awaitStarted();
+          const notice = yield* Effect.flip(
+            reg.harness.session.steerTurn({
+              threadId: reg.threadId,
+              runId: followUp.runId,
+              providerThread: reg.thread.currentProviderThread(),
+              providerTurnId: id,
+              message: AdapterHarness.turnMessage("A delegated task finished.", {
+                createdBy: "agent",
+                creationSource: "server",
+              }),
+            }),
+          );
+          assert.equal(notice._tag, "ProviderAdapterSteerDeclinedError");
+          yield* TestClock.adjust("1 hour");
+          assert.deepEqual(runs(), ["completed"], "a notice does not cost the parked work");
+
+          const permission = yield* reg
+            .controller()
+            .requestPermission({
+              sessionId: ROOT,
+              toolCall: { toolCallId: "gated", title: "bash", kind: "execute" },
+              options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+            })
+            .pipe(Effect.forkScoped);
+          const request = yield* followUp.awaitRequest();
+          yield* decline(followUp);
+          yield* TestClock.adjust("1 hour");
+          assert.isUndefined(permission.pollUnsafe());
+          assert.deepEqual(runs(), ["completed"], "the user can still answer");
+          yield* followUp.respond({ requestId: request.id, decision: "accept" });
+          assert.deepEqual(yield* Fiber.join(permission), {
+            outcome: { outcome: "selected", optionId: "allow_once" },
+          });
+          yield* TestClock.adjust("1 second");
+          yield* followUp.interrupt({ requestRuntimeRestart: true });
+          yield* TestClock.adjust("1 hour");
+          assert.deepEqual(runs(), ["completed", "interrupted"]);
+          assert.lengthOf(reg.offers, 1);
+        }).pipe(Effect.provide(layerTest)),
+      );
+    });
+
     describe("a reported turn no prompt started", () => {
       const openReported = Effect.fn("openReported")(function* () {
         const reg = yield* openJcode({ onPrompt: () => Effect.succeed(END_TURN) });
@@ -2774,6 +2915,78 @@ describe("AcpRegistryAdapter", () => {
             }
             yield* Effect.yieldNow;
             assert.isEmpty(roster());
+          }).pipe(Effect.provide(layerTest)),
+      );
+
+      // JCode can think for longer than the wake grace before the follow-up has anything to show.
+      it.effect.each(["silent end", "reply", "Stop"] as const)(
+        "keeps an ended awaited task listed while its reported turn runs, until %s",
+        (until) =>
+          Effect.gen(function* () {
+            const settle = yield* Deferred.make<void>();
+            const working = yield* Deferred.make<void>();
+            const reg = yield* openJcode({
+              onPrompt: Effect.fn("jcode.awaitedWake")(function* (_p, _o, ctrl) {
+                yield* task(ctrl, "running");
+                yield* Deferred.succeed(working, undefined);
+                yield* Deferred.await(settle);
+                return END_TURN;
+              }),
+            });
+            const listed = () =>
+              (reg.thread.currentProviderThread().pendingBackgroundTasks ?? []).map(
+                (row) => row.taskId,
+              );
+            const report = (state: string, id: string) =>
+              reg.controller().emitExtNotification("_jcode/turn", {
+                sessionId: ROOT,
+                turn: { generation: "g", id },
+                state,
+              });
+            const turn = yield* reg.thread.startTurn("test prompt");
+            yield* Deferred.await(working);
+            yield* wait(reg);
+            yield* Deferred.succeed(settle, undefined);
+            yield* TestClock.adjust("3 seconds");
+            assert.equal((yield* turn.awaitTerminal()).status, "completed");
+
+            // The task ends under a turn that is not its wake, which starts only after that.
+            yield* report("running", "2");
+            yield* task(reg.controller(), "completed");
+            yield* TestClock.adjust("31 seconds");
+            assert.deepEqual(listed(), ["bg_1"], "another turn runs");
+            yield* report("ended", "2");
+            yield* TestClock.adjust("5 seconds");
+            yield* report("running", "3");
+            yield* emit(reg.controller(), {
+              sessionUpdate: "agent_thought_chunk",
+              content: { type: "text", text: "Reading the failures." },
+            });
+            yield* TestClock.adjust("31 seconds");
+            assert.deepEqual(listed(), ["bg_1"], "its wake only thinks");
+            assert.isEmpty(reg.offers);
+
+            if (until === "Stop") {
+              yield* turn.interrupt({ requestRuntimeRestart: true });
+              yield* TestClock.adjust("1 second");
+            } else if (until === "reply") {
+              yield* emit(reg.controller(), u.chunk("Two tests fail."));
+              yield* Queue.take(reg.offered);
+              yield* TestClock.adjust("31 seconds");
+              assert.deepEqual(listed(), ["bg_1"], "offered, not started");
+              const followUp = yield* reg.thread.startTurn("test prompt", reg.continuation);
+              yield* reg.awaitMarker("follow-up started");
+              assert.isEmpty(listed());
+              yield* report("ended", "3");
+              yield* TestClock.adjust("3 seconds");
+              assert.equal((yield* followUp.awaitTerminal()).status, "completed");
+              assert.lengthOf(reg.offers, 1);
+            } else {
+              yield* report("ended", "3");
+              yield* TestClock.adjust("30 seconds");
+            }
+            yield* Effect.yieldNow;
+            assert.isEmpty(listed());
           }).pipe(Effect.provide(layerTest)),
       );
 
