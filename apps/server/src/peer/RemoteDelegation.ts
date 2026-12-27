@@ -46,6 +46,7 @@ import {
   providerOptionDescriptors,
   resolveInteractionMode,
   resolveRuntimeMode,
+  sameProviderModel,
   taskPrompt,
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
@@ -328,13 +329,14 @@ const make = Effect.gen(function* () {
           message: "Pass target.model from orchestrator_capabilities with this environmentId.",
         });
       }
+      const provider =
+        instanceId === inherited.instanceId && inherited.options?.length
+          ? (yield* providerRegistry.getProviders).find((p) => p.instanceId === instanceId)
+          : undefined;
       const picks =
-        instanceId === inherited.instanceId && model === inherited.model
+        instanceId === inherited.instanceId && sameProviderModel(provider, model, inherited.model)
           ? inherited.options
           : undefined;
-      const provider = picks?.length
-        ? (yield* providerRegistry.getProviders).find((p) => p.instanceId === instanceId)
-        : undefined;
       // The old effort also sets a toggle. Expand each side before one overrides the other.
       const descriptors =
         provider && target.options?.length

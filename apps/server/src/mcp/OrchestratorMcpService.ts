@@ -155,6 +155,7 @@ import {
   resolveInteractionMode,
   resolveRuntimeMode,
   runtimeModeRank,
+  sameProviderModel,
   taskPrompt,
 } from "./delegatedTaskModes.ts";
 import {
@@ -2131,8 +2132,7 @@ const make = Effect.gen(function* () {
 
     const inheritsOptions =
       instanceId === inheritedSelection.instanceId &&
-      (advertised?.slug ?? model) ===
-        (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
+      sameProviderModel(provider, model, inheritedSelection.model);
     let options = inheritsOptions
       ? knownOptions(
           withLegacyUltracodeEffort(descriptors, inheritedSelection.options),
