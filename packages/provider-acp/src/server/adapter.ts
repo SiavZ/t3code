@@ -613,6 +613,7 @@ export interface AcpAdapterFlavor {
    * is not inferred from the setup result.
    */
   readonly modelOptionArrivesLate?: boolean;
+  readonly isSelectionCommand?: (text: string) => boolean;
   /** Reopen a session with `session/resume` when the agent offers both it and `session/load`. */
   readonly preferResumeSession?: boolean;
   /** How long an idle session stays open before T3 releases the agent process. */
@@ -3314,6 +3315,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         });
         const activeSelection = yield* Ref.make<ModelSelection | null>(null);
         let appliedCatalogModel = false;
+        let lastEffortId: string | undefined;
         const activeInteractionMode = yield* Ref.make<ProviderInteractionMode | null>(null);
         // Mode values configureSession left the agent in; a later difference is the agent's own change.
         const configuredModes = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
@@ -11324,6 +11326,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         ) {
           yield* Ref.set(activeSelection, null);
           appliedCatalogModel = false;
+          lastEffortId = undefined;
           const requestedModel = flavor.resolveModelId?.(modelSelection) ?? modelSelection.model;
           // Invalid params is the agent refusing the value, and the runtime
           // raises the same code when the session's model option does not offer
@@ -11855,8 +11858,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (selection === null) return;
           // A replacement catalog may no longer list the original pick. Unadvertised defaults stay agent-controlled.
           const config = yield* runtime.getConfigOptions;
+          const selectionCommand =
+            !configuring &&
+            turn?.message.createdBy === "user" &&
+            turn.message.scheduledTaskId === undefined &&
+            flavor.isSelectionCommand?.(turn.message.text) === true;
           const modelOption =
-            appliedCatalogModel && flavor.resolveModelId === undefined
+            (appliedCatalogModel || selectionCommand) && flavor.resolveModelId === undefined
               ? findModelConfigOption(config)
               : undefined;
           const modelChange =
@@ -11887,15 +11895,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               !flavor.ownedModelOptionIds?.includes(option.id),
           );
           const value = effort?.type === "select" ? acpChoiceId(effort.currentValue) : undefined;
+          const previousEffortId = lastEffortId;
+          lastEffortId = effort?.id;
           const effortChanged =
-            effort !== undefined &&
-            value !== undefined &&
-            options?.find((option) => option.id === effort.id)?.value !== value;
+            (previousEffortId !== undefined && previousEffortId !== effort?.id) ||
+            (value !== undefined &&
+              options?.find((option) => option.id === effort?.id)?.value !== value);
           if (effortChanged) {
-            options = [
-              ...(options ?? []).filter((option) => option.id !== effort.id),
-              { id: effort.id, value },
-            ];
+            options = (options ?? []).filter(
+              ({ id }) => id !== previousEffortId && id !== effort?.id,
+            );
+            if (effort && value !== undefined) options.push({ id: effort.id, value });
           }
           if (changes.length === 0 && modelChange === undefined && !effortChanged) return;
           const confirmed = {
@@ -11914,7 +11924,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
             return;
           }
-          // Only a refusal during configuration changes the picker. A later switch may be temporary.
+          // A switch after configuration may be temporary unless the user requested it.
           const continuation = acpIsProviderContinuationMessage(turn.message);
           yield* emitProviderEvent({
             type: "thread_model_selection.updated",
@@ -11924,6 +11934,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             instanceId: selection.instanceId,
             ...(configuring && modelChange ? { modelChange } : {}),
             ...(!configuring || effortChanged ? { liveSelection: confirmed } : {}),
+            ...(selectionCommand ? { commandSelectionFrom: turn.modelSelection } : {}),
             changes: continuation ? [] : changes,
           });
         });
