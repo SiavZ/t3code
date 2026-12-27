@@ -4571,19 +4571,35 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       }
 
       // A pick waiting for the wake must not undo a fallback from the model it names.
-      const hHeld = yield* makeClaudeHarness({ modelSelection: lowOpus });
-      yield* hHeld.startTurn("Kick off.");
-      yield* hHeld.claude.emitAll([wakeTaskStarted, turnOneResult]);
-      yield* hHeld.awaitTerminal(1);
-      yield* hHeld.claude.emitAndWait(wakeNotification);
-      yield* hHeld.claude.emitAndWait(F.init({ permissionMode: "bypassPermissions" }));
-      yield* hHeld.awaitContinuation(1);
-      yield* hHeld.startWakeTurn("Background task completed.", { modelSelection: opus });
-      yield* hHeld.claude.emitAndWait(sessionFallback());
-      yield* hHeld.claude.emitAndWait(wakeResult);
-      yield* hHeld.awaitTerminal(2);
-      yield* hHeld.claude.emitAndWait(F.bgTasksChanged([]));
-      assert.deepEqual(hHeld.claude.selectionWrites(), []);
+      for (const [beforeAttach, pick] of [
+        [false, opus],
+        [true, sonnet],
+        [true, opus],
+      ] as const) {
+        const hHeld = yield* makeClaudeHarness({ modelSelection: lowOpus });
+        yield* hHeld.startTurn("Kick off.");
+        yield* hHeld.claude.emitAll([wakeTaskStarted, turnOneResult]);
+        yield* hHeld.awaitTerminal(1);
+        yield* hHeld.claude.emitAndWait(wakeNotification);
+        yield* hHeld.claude.emitAndWait(F.init({ permissionMode: "bypassPermissions" }));
+        yield* hHeld.awaitContinuation(1);
+        if (beforeAttach) yield* hHeld.claude.emitAndWait(sessionFallback());
+        yield* hHeld.startWakeTurn("Background task completed.", { modelSelection: pick });
+        if (!beforeAttach) yield* hHeld.claude.emitAndWait(sessionFallback());
+        yield* hHeld.claude.emitAndWait(wakeResult);
+        yield* hHeld.awaitTerminal(2);
+        yield* hHeld.claude.emitAndWait(F.bgTasksChanged([]));
+        assert.deepEqual<unknown>(
+          hHeld.claude.selectionWrites(),
+          pick === sonnet ? sonnetWrites("high") : [],
+        );
+        if (pick === opus) {
+          assert.deepEqual(
+            hHeld.harness.eventsOf("thread_model_selection.updated").at(-1)?.modelChange,
+            { from: opus.model, to: "claude-opus-4-8" },
+          );
+        }
+      }
 
       const hWake = yield* makeClaudeHarness({ modelSelection: opus });
       yield* hWake.startTurn("Kick off.");
