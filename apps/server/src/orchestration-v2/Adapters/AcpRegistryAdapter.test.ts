@@ -2203,6 +2203,51 @@ describe("AcpRegistryAdapter", () => {
         }).pipe(Effect.provide(layerTest)),
     );
 
+    it.effect("keeps the active model while forwarding a Jcode relay prompt", () =>
+      Effect.gen(function* () {
+        const prompts: string[] = [];
+        const reg = yield* openJcode({
+          configOptions: [selectOpt("model", "model", "default", ["default", "next"])],
+          onPrompt: (payload) => {
+            prompts.push(JSON.stringify(payload.prompt));
+            return Effect.succeed(END_TURN);
+          },
+        });
+        const first = yield* reg.thread.startTurn("first");
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* first.awaitTerminal()).status, "completed");
+        yield* task(reg.controller(), "running");
+        const next = { ...reg.modelSelection, model: "next" };
+        const relay =
+          "jcode resumed on its own (a background task finished or a message arrived) and continues here. [jcode-wake:wake_1]";
+        const wake = yield* reg.thread.startTurn(
+          `[T3 Code: the agent in T3 thread "t" sent this message, not the user.]\n\n${relay}`,
+          {
+            createdBy: "agent",
+            creationSource: "mcp",
+            modelSelection: next,
+          },
+        );
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* wake.awaitTerminal()).status, "completed");
+        assert.lengthOf(prompts, 2);
+        assert.include(prompts[1] ?? "", relay);
+        assert.isEmpty(reg.controller().configWrites());
+        assert.deepEqual(
+          reg.harness
+            .eventsOf("thread_model_selection.updated")
+            .map((event) => [event.runAttemptId, event.liveSelection]),
+          [[wake.attemptId, reg.modelSelection]],
+        );
+        const prompt = yield* reg.thread.startTurn("explain [jcode-wake:wake_1]", {
+          modelSelection: next,
+        });
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* prompt.awaitTerminal()).status, "completed");
+        assert.deepEqual(reg.controller().configWrites(), [{ configId: "model", value: "next" }]);
+      }).pipe(Effect.provide(layerTest)),
+    );
+
     it.effect.each(["before output", "buffered", "attached"])(
       "reports a confirmed model switch on the follow-up, %s",
       (when) =>

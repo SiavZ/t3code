@@ -614,6 +614,8 @@ export interface AcpAdapterFlavor {
    */
   readonly modelOptionArrivesLate?: boolean;
   readonly isSelectionCommand?: (text: string) => boolean;
+  /** This prompt claims an already-running reply and still has to reach the agent. */
+  readonly isRelayPrompt?: (text: string) => boolean;
   /** Reopen a session with `session/resume` when the agent offers both it and `session/load`. */
   readonly preferResumeSession?: boolean;
   /** How long an idle session stays open before T3 releases the agent process. */
@@ -13360,6 +13362,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             const isContinuationTurn =
               (postSettleContinuationEnabled || followsAgentWorkState) &&
               acpIsProviderContinuationMessage(turnInput.message);
+            const adoptsReply =
+              isContinuationTurn ||
+              (!needsSessionActivation && flavor.isRelayPrompt?.(turnInput.message.text) === true);
             if (needsSessionActivation) {
               const activated = yield* activateSession(requestedSessionId, turnInput.threadId);
               yield* Ref.set(activeSessionId, activated.sessionId);
@@ -13377,7 +13382,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             } else {
               const configuredSelection = yield* Ref.get(activeSelection);
               // The agent already started this reply. A newer picker choice is for the next prompt.
-              if (isContinuationTurn && configuredSelection !== null) {
+              if (adoptsReply && configuredSelection !== null) {
                 turnInput = { ...turnInput, modelSelection: configuredSelection };
               }
               const configuredInteractionMode = yield* Ref.get(activeInteractionMode);
@@ -13439,7 +13444,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               );
               if (buffered?.selection)
                 turnInput = { ...turnInput, modelSelection: buffered.selection };
-            } else {
+            } else if (!adoptsReply) {
               yield* validateModelSelection(turnInput.modelSelection);
             }
             yield* Ref.set(lastTurnRoute, {
@@ -13642,7 +13647,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* Ref.set(lastPromptedTurn, context);
             yield* Ref.set(stoppedRunQuarantine, false);
             // A configuration reply may already have confirmed the agent kept its previous model.
-            if (!isContinuationTurn) yield* reportAgentSelectionChanges(turnInput, "configure");
+            if (!adoptsReply) yield* reportAgentSelectionChanges(turnInput, "configure");
             const runningTurn = providerTurnPayload(context, "running", null);
             yield* emitProviderEvent({
               type: "provider_turn.updated",
