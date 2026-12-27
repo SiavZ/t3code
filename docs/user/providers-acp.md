@@ -47,6 +47,15 @@ run, so T3 Code asks you. The usage limits view shows the accounts saved with
 `jcode login` and the Claude Code login, and a usage-limit error shows when the limit resets.
 Older Jcode builds keep the plain ACP behavior.
 
+When Jcode starts a follow-up on its own, T3 Code tracks it as a separate turn. A quiet stretch
+while Jcode is working doesn't finish that turn. A follow-up that has already started keeps its
+model even if you pick a different one for the next prompt. Its [delegated children](./subagents.md#which-model-a-child-uses)
+use the route Jcode confirms for that turn.
+
+Scheduled messages don't interrupt a Jcode quota wait. A message you send yourself
+can take priority. If Jcode temporarily switches accounts, the run follows the active account.
+Using `/effort` leaves your saved model and account choice in place.
+
 ## Models, commands, and native sessions
 
 - **Models & options**: Reported automatically by the agent in the model picker. Add unlisted model IDs under **Custom models**.

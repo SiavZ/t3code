@@ -11,6 +11,17 @@ T3 Code supports running parallel agents—either spawned natively by a provider
 
 > Tip: Type `@` and part of a model name (such as `@opus` or `@opus:opencode`) in your prompt to tell the agent which model to delegate to without changing the current thread's model.
 
+## Which model a child uses
+
+By default, `delegate_task` uses the provider instance, model and supported options of the calling run.
+A linked machine needs a matching provider and model. Its access limits still apply. A model you
+pick for your next prompt leaves the current run's children on its active model. An explicit
+target can override the model or provider. Changing only effort keeps the same model.
+
+For [Jcode](./providers-acp.md#jcode), the provider instance identifies the ACP agent. The model
+route can also identify an account. When Jcode reports a concrete route for `auto` or `default`,
+children inherit that route while the picker keeps your preference.
+
 ## Follow and manage subagents
 
 - Expand the work duration and select a subagent to see its timeline. Use **Show more** to reveal the remaining agents in place and **Show less** to shorten the list. On mobile, tap the agent count beside the collapsed duration to open **Agents**.
