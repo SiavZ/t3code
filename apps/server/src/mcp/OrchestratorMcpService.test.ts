@@ -4406,7 +4406,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
   );
 
-  it.effect("a task inherits its run's Jcode route and options changed on that route", () =>
+  it.effect("a task inherits its run's confirmed Jcode route and options", () =>
     Effect.gen(function* () {
       const jcodeId = ProviderInstanceId.make("acp-jcode");
       const driver = ProviderDriverKind.make("acpRegistry");
@@ -4430,8 +4430,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }> = [
         { name: "next model", thread: { instanceId: jcodeId, model: "jcode-route:next" } },
         { name: "next provider", thread: { instanceId: codexInstanceId, model: "gpt-5.4" } },
-        // Options changed on the same model can reach the running turn.
-        { name: "live options", thread: live, inherited: live },
+        { name: "unapplied options", thread: live },
+        { name: "live options", thread: pinned, runMovedTo: live, inherited: live },
         { name: "moved run", thread: pinned, runMovedTo: moved, inherited: moved },
         {
           name: "moved run, explicit model",
@@ -4451,7 +4451,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           name: "explicit model",
           thread: live,
           target: { model: "jcode-route:next" },
-          inherited: live,
           expected: { instanceId: jcodeId, model: "jcode-route:next" },
         },
       ];
