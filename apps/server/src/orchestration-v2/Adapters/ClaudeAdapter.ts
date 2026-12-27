@@ -118,6 +118,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   applyClaudePromptEffortPrefix,
   createModelSelection,
+  modelSelectionsEqual,
   SLASH_COMMAND_PATTERN,
 } from "@t3tools/shared/model";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
@@ -7160,7 +7161,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         // A gateway's relative reset counts from the result's arrival, not its replay.
         const bufferedResultArrivals = new WeakMap<SDKMessage, DateTime.Utc>();
         // A continuation can replay a wake on a later query; only the query that wrote it can finish it.
-        const bufferedWakeSources = new WeakMap<SDKMessage, ClaudeAgentSdkQuerySession>();
+        const bufferedWakeSources = new WeakMap<
+          SDKMessage,
+          {
+            query: ClaudeAgentSdkQuerySession;
+            selection: ModelSelection;
+          }
+        >();
         const wakeBuffers = yield* Ref.make(
           new Map<
             string,
@@ -11930,7 +11937,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
         const bufferWakeMessage = Effect.fnUntraced(function* (wakeInput: {
           readonly nativeThreadId: string;
-          readonly source: ClaudeAgentSdkQuerySession;
+          readonly source: ClaudeLiveQueryContext;
           readonly message: SDKMessage;
         }) {
           const message = wakeInput.message;
@@ -12100,7 +12107,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           if (message.type === "result") {
             bufferedResultArrivals.set(message, yield* DateTime.now);
           }
-          bufferedWakeSources.set(message, wakeInput.source);
+          bufferedWakeSources.set(message, {
+            query: wakeInput.source.query,
+            selection: wakeInput.source.selection.modelSelection,
+          });
           if (isClaudeRootTurnFrame(message)) {
             yield* forgetAbsorbedWake(wakeInput.nativeThreadId);
           }
@@ -12706,7 +12716,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             if (context === null) {
               yield* bufferWakeMessage({
                 nativeThreadId: liveQuery.nativeThreadId,
-                source: liveQuery.query,
+                source: liveQuery,
                 message,
               });
               return;
@@ -12778,6 +12788,92 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           const context =
             (yield* Ref.get(activeTurn)) ??
             (yield* settledTurnForSubagentFrame(liveQuery.nativeThreadId, message));
+          const modelNotice =
+            message.type === "system" &&
+            (message.subtype === "model_refusal_fallback" ||
+              (message.subtype === "informational" && message.level !== "info"));
+          if (modelNotice) {
+            const switched =
+              input.replayed === true
+                ? undefined
+                : message.subtype === "model_refusal_fallback"
+                  ? message.scope === "local"
+                    ? undefined
+                    : { from: message.original_model, to: message.fallback_model }
+                  : Option.match(decodeClaudeModelRestriction(message), {
+                      onNone: () => undefined,
+                      onSome: ({ model_restriction: restriction }) => ({
+                        from: restriction.requested_model,
+                        to: restriction.effective_model,
+                      }),
+                    });
+            if (switched !== undefined) {
+              const wide = /\[1m\]$/i;
+              const slug = (id: string) =>
+                resolveClaudeReportedModelSlug(modelCatalog, id.trim().replace(wide, ""));
+              const from = slug(switched.from);
+              const to = slug(switched.to);
+              const selection = liveQuery.selection.modelSelection;
+              const useWideWindow =
+                wide.test(switched.to.trim()) &&
+                resolveClaudeCatalogModel(modelCatalog, to)?.runtime.modelSuffixes?.contextWindow?.[
+                  "1m"
+                ] === "[1m]";
+              const windowChanged = wide.test(liveQuery.selection.apiModelId) !== useWideWindow;
+              if (
+                from &&
+                to &&
+                (from !== to || windowChanged) &&
+                from === slug(liveQuery.selection.apiModelId)
+              ) {
+                // The window belongs to the reported model ID, not to the previous model's flags.
+                const options = (liveQuery.selection.modelSelection.options ?? []).filter(
+                  ({ id }) => id !== "contextWindow",
+                );
+                if (useWideWindow) options.push({ id: "contextWindow", value: "1m" });
+                // The CLI switched but kept its effort and settings: the next turn applies the thread's.
+                liveQuery.selection = {
+                  ...compileClaudeLiveSelection(
+                    claudeSelectionWithLiveFlags(
+                      { instanceId: selection.instanceId, model: to, options },
+                      liveQuery.selection,
+                      modelCatalog,
+                    ),
+                    yield* routedCatalogFor(liveQuery),
+                  ),
+                  queryIdentity: "",
+                };
+                // A pick of the model Claude Code just left would undo the switch.
+                const { pendingSelection } = liveQuery;
+                if (pendingSelection && from === slug(pendingSelection.apiModelId)) {
+                  liveQuery.pendingSelection = undefined;
+                }
+                autoCompactThresholds.delete(liveQuery.nativeThreadId);
+                if (context === null) {
+                  // The session can fall back after a wake begins but before its turn attaches.
+                  const frame = (yield* Ref.get(wakeBuffers))
+                    .get(liveQuery.nativeThreadId)
+                    ?.messages.findLast(isClaudeRootTurnFrame);
+                  const buffered = frame && bufferedWakeSources.get(frame);
+                  if (buffered?.query === liveQuery.query && buffered.selection === selection) {
+                    buffered.selection = liveQuery.selection.modelSelection;
+                  }
+                  return;
+                }
+                autoCompactThresholdReads.delete(context);
+                yield* emitProviderEvent({
+                  type: "thread_model_selection.updated",
+                  driver: CLAUDE_PROVIDER,
+                  threadId: context.input.threadId,
+                  instanceId: selection.instanceId,
+                  runAttemptId: context.input.attemptId,
+                  liveSelection: liveQuery.selection.modelSelection,
+                  ...(from !== to ? { modelChange: { from, to } } : {}),
+                  changes: [],
+                });
+              }
+            }
+          }
           if (context === null) {
             if (isClaudeLocalCommandEcho(message) || isClaudeConversationNotFoundResult(message)) {
               return;
@@ -12787,7 +12883,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             if (message.type === "system" && message.subtype === "task_notification") {
               yield* bufferWakeMessage({
                 nativeThreadId: liveQuery.nativeThreadId,
-                source: liveQuery.query,
+                source: liveQuery,
                 message,
               });
               yield* applyBackgroundTaskRosterMessage({
@@ -12834,7 +12930,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               });
               yield* bufferWakeMessage({
                 nativeThreadId: liveQuery.nativeThreadId,
-                source: liveQuery.query,
+                source: liveQuery,
                 message,
               });
             }
@@ -13374,80 +13470,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             return;
           }
 
-          if (
-            message.type === "system" &&
-            (message.subtype === "model_refusal_fallback" ||
-              (message.subtype === "informational" && message.level !== "info"))
-          ) {
-            const switched =
-              input.replayed === true
-                ? undefined
-                : message.subtype === "model_refusal_fallback"
-                  ? message.scope === "local"
-                    ? undefined
-                    : { from: message.original_model, to: message.fallback_model }
-                  : Option.match(decodeClaudeModelRestriction(message), {
-                      onNone: () => undefined,
-                      onSome: ({ model_restriction: restriction }) => ({
-                        from: restriction.requested_model,
-                        to: restriction.effective_model,
-                      }),
-                    });
-            if (switched !== undefined) {
-              const wide = /\[1m\]$/i;
-              const slug = (id: string) =>
-                resolveClaudeReportedModelSlug(modelCatalog, id.trim().replace(wide, ""));
-              const from = slug(switched.from);
-              const to = slug(switched.to);
-              const selection = context.input.modelSelection;
-              const useWideWindow =
-                wide.test(switched.to.trim()) &&
-                resolveClaudeCatalogModel(modelCatalog, to)?.runtime.modelSuffixes?.contextWindow?.[
-                  "1m"
-                ] === "[1m]";
-              const windowChanged = wide.test(liveQuery.selection.apiModelId) !== useWideWindow;
-              if (
-                from &&
-                to &&
-                (from !== to || windowChanged) &&
-                from === slug(liveQuery.selection.apiModelId)
-              ) {
-                // The window belongs to the reported model ID, not to the previous model's flags.
-                const options = (liveQuery.selection.modelSelection.options ?? []).filter(
-                  ({ id }) => id !== "contextWindow",
-                );
-                if (useWideWindow) options.push({ id: "contextWindow", value: "1m" });
-                // The CLI switched but kept its effort and settings: the next turn applies the thread's.
-                liveQuery.selection = {
-                  ...compileClaudeLiveSelection(
-                    claudeSelectionWithLiveFlags(
-                      { instanceId: selection.instanceId, model: to, options },
-                      liveQuery.selection,
-                      modelCatalog,
-                    ),
-                    yield* routedCatalogFor(liveQuery),
-                  ),
-                  queryIdentity: "",
-                };
-                // A pick of the model Claude Code just left would undo the switch.
-                const { pendingSelection } = liveQuery;
-                if (pendingSelection && from === slug(pendingSelection.apiModelId)) {
-                  liveQuery.pendingSelection = undefined;
-                }
-                autoCompactThresholds.delete(liveQuery.nativeThreadId);
-                autoCompactThresholdReads.delete(context);
-                yield* emitProviderEvent({
-                  type: "thread_model_selection.updated",
-                  driver: CLAUDE_PROVIDER,
-                  threadId: context.input.threadId,
-                  instanceId: selection.instanceId,
-                  runAttemptId: context.input.attemptId,
-                  liveSelection: liveQuery.selection.modelSelection,
-                  ...(from !== to ? { modelChange: { from, to } } : {}),
-                  changes: [],
-                });
-              }
-            }
+          if (modelNotice) {
             context.assistant.noticeTexts.add(message.content);
             // A Stop hook's systemMessage arrives as a passive notice after every turn.
             // Warnings and notices that prevent continuation explain a blocked turn.
@@ -14709,7 +14732,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               for (const frame of [...held, message]) {
                 yield* bufferWakeMessage({
                   nativeThreadId: liveQuery.nativeThreadId,
-                  source: liveQuery.query,
+                  source: liveQuery,
                   message: frame,
                 });
               }
@@ -15475,7 +15498,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
         const reportLiveSelection = (
           { threadId, attemptId, modelSelection }: ProviderAdapter.ProviderAdapterTurnInput,
-          live: ClaudeLiveQueryContext,
+          liveSelection: ModelSelection,
         ) =>
           emitProviderEvent({
             type: "thread_model_selection.updated",
@@ -15483,7 +15506,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             threadId,
             instanceId: modelSelection.instanceId,
             runAttemptId: attemptId,
-            liveSelection: live.selection.modelSelection,
+            liveSelection,
             changes: [],
           });
 
@@ -15494,7 +15517,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         ) {
           const turn = yield* Ref.get(activeTurn);
           const report = () =>
-            turn === null ? Effect.void : reportLiveSelection(turn.input, live);
+            turn === null
+              ? Effect.void
+              : reportLiveSelection(turn.input, live.selection.modelSelection);
           const { apiModelId } = live.selection;
           yield* applySelectionLiveUnlocked(live, selection).pipe(
             Effect.onError(() =>
@@ -15592,9 +15617,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             );
             yield* awaitSelectionApply;
             if (existing.selection.queryIdentity !== continuationSelection.queryIdentity) {
-              // The wake is already in flight on the process's selection, so its run reports that
-              // one and the pick waits for the wake to settle.
-              yield* reportLiveSelection(turnInput, existing);
+              // The wake is already in flight. The pick waits for it to settle.
               if (
                 canApplyClaudeSelectionLive(existing.selection, continuationSelection) &&
                 (existing.selection.apiModelId === continuationSelection.apiModelId ||
@@ -16560,6 +16583,21 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   ownEndIndex !== -1 &&
                   (yield* holdsBufferedWake(nativeThreadId, buffered.slice(ownEndIndex + 1)));
                 const drained = leavesLaterWake ? buffered.slice(0, ownEndIndex + 1) : buffered;
+                // An intervening prompt can switch the process after it produced this reply.
+                const wakeStart = drained.findLast(
+                  (entry) =>
+                    isClaudeRootTurnFrame(entry) ||
+                    (entry.type === "result" && !isClaudeEmptyTaskNotificationSuccess(entry)),
+                );
+                const wakeSource =
+                  wakeStart === undefined ? undefined : bufferedWakeSources.get(wakeStart);
+                const selection = wakeSource?.selection ?? querySession.selection.modelSelection;
+                if (
+                  isClaudeProviderContinuationTurn(turnInput) &&
+                  !modelSelectionsEqual(turnInput.modelSelection, selection)
+                ) {
+                  yield* reportLiveSelection(turnInput, selection);
+                }
                 yield* Ref.update(requestedContinuations, (current) => {
                   const updated = new Map(current);
                   updated.delete(nativeThreadId);
@@ -16644,9 +16682,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   if (leavesLaterWake) yield* offerBufferedWake(nativeThreadId);
                   return;
                 }
-                const wakeStart = drained.findLast((entry) => isClaudeRootTurnFrame(entry));
-                const wakeSource =
-                  wakeStart === undefined ? undefined : bufferedWakeSources.get(wakeStart);
                 if (wakeAbsorbed || (hasOpaqueTaskNotification && !context.nativeWakeStarted)) {
                   const completedAt = yield* DateTime.now;
                   yield* finalizeActiveTurn({ context, status: "completed", completedAt });
@@ -16655,7 +16690,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   context.nativeWakeStarted &&
                   !turnInput.resume &&
                   wakeSource !== undefined &&
-                  wakeSource !== querySession.query
+                  wakeSource.query !== querySession.query
                 ) {
                   // The query that wrote this partial reply is gone and never sends its result.
                   // Settle replayed subagents here so finalize sends no stopTask to this query.
