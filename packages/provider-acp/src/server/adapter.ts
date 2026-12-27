@@ -10110,6 +10110,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   !context.interrupted
                 ) {
                   yield* reportAgentSelectionChanges(context.input);
+                } else if (
+                  context === null &&
+                  (yield* Ref.get(activeSessionId)) === notification.sessionId &&
+                  !(yield* Ref.get(stoppedRunQuarantine))
+                ) {
+                  yield* reportAgentSelectionChanges(null);
                 }
               }
               const normalized = flavor.normalizeSessionUpdate?.(notification) ?? notification;
@@ -11838,11 +11844,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // Re-applying the thread's mode would undo a deliberate exit, such as leaving plan mode once
         // the plan was approved. Report it instead, so picking the old mode again is a real change.
         // Likewise a model the agent kept after declining the pick, so it is not proposed again.
-        const reportAgentSelectionChanges = Effect.fnUntraced(function* ({
-          threadId,
-          attemptId,
-          message,
-        }: ActiveAcpTurn["input"]) {
+        const reportAgentSelectionChanges = Effect.fnUntraced(function* (
+          turn: ActiveAcpTurn["input"] | null,
+          configuring = false,
+        ) {
           const selection = yield* Ref.get(activeSelection);
           if (selection === null) return;
           // Only a model the agent offers was proposed; unadvertised "default"/"auto" stay agent-controlled.
@@ -11883,16 +11888,25 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           };
           yield* Ref.set(activeSelection, confirmed);
           yield* Ref.set(configuredModes, live);
-          // A wake never proposed the thread's next pick. Its model report belongs to this run only.
-          const continuation = acpIsProviderContinuationMessage(message);
+          if (turn === null) {
+            // Only update output from this selection. An intervening prompt owns a different one.
+            yield* Ref.update(wakeBuffer, (buffer) =>
+              buffer.map((entry) =>
+                entry.selection === selection ? { ...entry, selection: confirmed } : entry,
+              ),
+            );
+            return;
+          }
+          // Only a refusal during configuration changes the picker. A later switch may be temporary.
+          const continuation = acpIsProviderContinuationMessage(turn.message);
           yield* emitProviderEvent({
             type: "thread_model_selection.updated",
             driver,
-            threadId,
-            runAttemptId: attemptId,
+            threadId: turn.threadId,
+            runAttemptId: turn.attemptId,
             instanceId: selection.instanceId,
-            ...(continuation || modelChange === undefined ? {} : { modelChange }),
-            ...(continuation ? { liveSelection: confirmed, changes: [] } : { changes }),
+            ...(configuring && modelChange ? { modelChange } : { liveSelection: confirmed }),
+            changes: continuation ? [] : changes,
           });
         });
 
@@ -13570,7 +13584,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* Ref.set(lastPromptedTurn, context);
             yield* Ref.set(stoppedRunQuarantine, false);
             // A configuration reply may already have confirmed the agent kept its previous model.
-            if (!isContinuationTurn) yield* reportAgentSelectionChanges(turnInput);
+            if (!isContinuationTurn) yield* reportAgentSelectionChanges(turnInput, true);
             const runningTurn = providerTurnPayload(context, "running", null);
             yield* emitProviderEvent({
               type: "provider_turn.updated",

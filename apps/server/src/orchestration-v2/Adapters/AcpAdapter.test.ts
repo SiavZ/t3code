@@ -1586,7 +1586,7 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  // The agent declines a model change it must confirm and keeps reporting its own model.
+  // Configuration can decline a pick. A later model change applies to the run alone.
   it.effect.each(["configure", "prompt"])(
     "reports a model the agent kept during %s before the turn ends",
     (when) =>
@@ -1632,8 +1632,10 @@ describe("AcpAdapter", () => {
         assert.deepStrictEqual(
           acp
             .eventsOf("thread_model_selection.updated")
-            .map((e) => [e.runAttemptId, e.modelChange]),
-          [[turn.attemptId, { from: "beta", to: "agent" }]],
+            .map((e) => [e.runAttemptId, e.modelChange, e.liveSelection]),
+          when === "configure"
+            ? [[turn.attemptId, { from: "beta", to: "agent" }, undefined]]
+            : [[turn.attemptId, undefined, { instanceId, model: "agent" }]],
         );
       }).pipe(Effect.provide(layerTest)),
   );
