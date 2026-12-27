@@ -2258,7 +2258,48 @@ describe("AcpRegistryAdapter", () => {
         }).pipe(Effect.provide(layerTest)),
     );
 
-    it.effect("inherits a confirmed effort change without rewriting the next pick", () =>
+    it.effect.each(["/model second", "ordinary prompt"])(
+      "drops unavailable effort after %s",
+      (text) =>
+        Effect.gen(function* () {
+          const model = (value: string) => selectOpt("model", "model", value, ["first", "second"]);
+          const reg = yield* openJcode({
+            configOptions: [
+              model("first"),
+              selectOpt("reasoning_effort", "thought_level", "high", ["medium", "high"]),
+            ],
+            onPrompt: (_p, _o, ctrl) =>
+              ctrl
+                .emitSessionUpdate({
+                  sessionUpdate: "config_option_update",
+                  configOptions: [model("second")],
+                })
+                .pipe(Effect.as(END_TURN)),
+          });
+          const first = {
+            ...reg.modelSelection,
+            model: "first",
+            options: [{ id: "reasoning_effort", value: "high" }],
+          };
+          const turn = yield* reg.thread.startTurn(text, { modelSelection: first });
+          yield* TestClock.adjust("3 seconds");
+          assert.equal((yield* turn.awaitTerminal()).status, "completed");
+          const event = reg.harness.eventsOf("thread_model_selection.updated").at(-1);
+          assert.equal(event?.liveSelection?.model, "second");
+          assert.isEmpty(event?.liveSelection?.options ?? []);
+          assert.deepEqual(event?.commandSelectionFrom, text.startsWith("/") ? first : undefined);
+          if (event?.commandSelectionFrom) {
+            const next = yield* reg.thread.startTurn("next", {
+              modelSelection: event.liveSelection!,
+            });
+            yield* TestClock.adjust("3 seconds");
+            assert.equal((yield* next.awaitTerminal()).status, "completed");
+            assert.isEmpty(reg.controller().configWrites());
+          }
+        }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("inherits a confirmed effort change from a session command", () =>
       Effect.gen(function* () {
         const effort = (value: string) =>
           selectOpt("reasoning_effort", "thought_level", value, ["medium", "high"]);
@@ -2284,8 +2325,8 @@ describe("AcpRegistryAdapter", () => {
         assert.deepEqual(
           reg.harness
             .eventsOf("thread_model_selection.updated")
-            .map((event) => [event.runAttemptId, event.liveSelection, event.changes]),
-          [[turn.attemptId, pick("high"), []]],
+            .map((event) => [event.runAttemptId, event.liveSelection, event.commandSelectionFrom]),
+          [[turn.attemptId, pick("high"), pick("medium")]],
         );
       }).pipe(Effect.provide(layerTest)),
     );

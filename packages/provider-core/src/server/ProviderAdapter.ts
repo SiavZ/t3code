@@ -166,8 +166,10 @@ export const ProviderAdapterEvent = Schema.Union([
     instanceId: ProviderInstanceId,
     /** The attempt whose turn changed; the one receiving the event when omitted. */
     runAttemptId: Schema.optional(RunAttemptId),
-    /** A user's selection the turn now runs on. The thread took it at dispatch, so only the run follows. */
+    /** Confirmed selection for this run, independent of the next prompt's pick. */
     liveSelection: Schema.optional(ModelSelection),
+    /** A native selection command only updates the picker if its original choice is still current. */
+    commandSelectionFrom: Schema.optional(ModelSelection),
     /** Applies only where the thread still holds `from`, so newer user picks win. */
     modelChange: Schema.optional(Schema.Struct({ from: Schema.String, to: Schema.String })),
     changes: Schema.Array(

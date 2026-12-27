@@ -510,6 +510,7 @@ export function makeJcodeAcpFlavor(options: {
 
   return {
     capabilities: jcodeAcpCapabilities,
+    isSelectionCommand: (text: string) => /^\/(?:model|effort)\s+\S/.test(text),
     clientCapabilitiesMeta: { jcode: { extensions: [...JCODE_EXTENSIONS] } },
     steering: jcodeSteering,
     // jcode reports background tasks and subagents between prompts too. A finished task wakes
