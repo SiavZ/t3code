@@ -4485,6 +4485,16 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         ],
       );
 
+      // The picker holds the thread's spelling, so a refusal reports that, not the catalog slug.
+      const hAlias = yield* makeClaudeHarness({ modelSelection: { ...opus, model: "opus" } });
+      yield* hAlias.startTurn("Kick off.");
+      yield* hAlias.claude.emitAndWait(sessionFallback());
+      yield* hAlias.finishTurn();
+      assert.deepEqual(
+        hAlias.harness.eventsOf("thread_model_selection.updated").at(-1)?.modelChange,
+        { from: "opus", to: "claude-opus-4-8" },
+      );
+
       // The response can already be complete when another prompt changes the process model.
       for (const fallback of [false, true]) {
         const buffered = yield* makeClaudeHarness({ modelSelection: opus });
