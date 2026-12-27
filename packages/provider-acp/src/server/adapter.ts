@@ -10107,8 +10107,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 if (
                   context?.nativeThreadId === notification.sessionId &&
                   !context.finalized &&
-                  !context.interrupted &&
-                  !acpIsProviderContinuationMessage(context.input.message)
+                  !context.interrupted
                 ) {
                   yield* reportAgentSelectionChanges(context.input);
                 }
@@ -11842,6 +11841,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const reportAgentSelectionChanges = Effect.fnUntraced(function* ({
           threadId,
           attemptId,
+          message,
         }: ActiveAcpTurn["input"]) {
           const selection = yield* Ref.get(activeSelection);
           if (selection === null) return;
@@ -11876,20 +11876,23 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             return { ...option, value };
           });
           if (changes.length === 0 && modelChange === undefined) return;
-          yield* Ref.set(activeSelection, {
+          const confirmed = {
             ...selection,
             ...(modelChange === undefined ? {} : { model: modelChange.to }),
             ...(options === undefined ? {} : { options }),
-          });
+          };
+          yield* Ref.set(activeSelection, confirmed);
           yield* Ref.set(configuredModes, live);
+          // A wake never proposed the thread's next pick. Its model report belongs to this run only.
+          const continuation = acpIsProviderContinuationMessage(message);
           yield* emitProviderEvent({
             type: "thread_model_selection.updated",
             driver,
             threadId,
             runAttemptId: attemptId,
             instanceId: selection.instanceId,
-            ...(modelChange === undefined ? {} : { modelChange }),
-            changes,
+            ...(continuation || modelChange === undefined ? {} : { modelChange }),
+            ...(continuation ? { liveSelection: confirmed, changes: [] } : { changes }),
           });
         });
 
