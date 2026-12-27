@@ -966,10 +966,14 @@ export const layer: Layer.Layer<
         // The run settles now; turn-end checkpoint capture follows on this thread's effect lane.
         const persistedStatus = input.terminal.status;
         // Omit delegatedCompletion; the startup snapshot must not overwrite newer acknowledgements, successors, or Stop barriers.
-        const { delegatedCompletion: _delegatedCompletion, ...runWithoutDelegatedCompletion } =
-          input.run;
+        // Omit liveModelSelection; the turn can have moved since that snapshot.
+        const {
+          delegatedCompletion: _delegatedCompletion,
+          liveModelSelection: _liveModelSelection,
+          ...runWithoutRecordedFields
+        } = input.run;
         const finalizedRun: OrchestrationV2Run = {
-          ...runWithoutDelegatedCompletion,
+          ...runWithoutRecordedFields,
           status: persistedStatus,
           completedAt,
         };
@@ -2008,6 +2012,7 @@ export const layer: Layer.Layer<
             providerInstanceId: input.run.providerInstanceId,
             threadId: input.run.threadId,
             runId: input.run.id,
+            runAttemptId: input.attempt.id,
             nodeId: input.rootNode.id,
             event: deliveredEvent,
             ...(isRootProviderThreadUpdate

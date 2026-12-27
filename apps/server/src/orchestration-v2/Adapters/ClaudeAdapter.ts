@@ -13374,6 +13374,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   driver: CLAUDE_PROVIDER,
                   threadId: context.input.threadId,
                   instanceId: selection.instanceId,
+                  runAttemptId: context.input.attemptId,
                   modelChange: { from, to },
                   changes: [],
                 });
@@ -16832,6 +16833,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             };
             if (liveSteerSelection !== undefined) {
               yield* applySelectionLive(existing, liveSteerSelection);
+              // Reported before the steer is offered: the turn is on it even if the offer fails.
+              yield* emitProviderEvent({
+                type: "thread_model_selection.updated",
+                driver: CLAUDE_PROVIDER,
+                threadId: turnInput.threadId,
+                instanceId: currentTurn.input.modelSelection.instanceId,
+                runAttemptId: currentTurn.input.attemptId,
+                liveSelection: turnInput.modelSelection,
+                changes: [],
+              });
             }
             // The turn can end while the message is prepared or the selection changes.
             // A steer offered then would start a new turn the orchestrator never

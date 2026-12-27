@@ -4418,9 +4418,12 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       };
       const jcodeScope = { ...scope, thread: { ...scope.thread!, providerInstanceId: jcodeId } };
       const live = { ...pinned, options: [{ id: effort.id, value: false }] };
+      const moved = { ...live, model: "jcode-route:next" };
       const cases: ReadonlyArray<{
         readonly name: string;
         readonly thread: ModelSelection;
+        /** What the run moved to after it started on `pinned`. */
+        readonly runMovedTo?: ModelSelection;
         readonly target?: unknown;
         readonly inherited?: ModelSelection;
         readonly expected?: ModelSelection;
@@ -4429,6 +4432,15 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         { name: "next provider", thread: { instanceId: codexInstanceId, model: "gpt-5.4" } },
         // Options changed on the same model can reach the running turn.
         { name: "live options", thread: live, inherited: live },
+        { name: "moved run", thread: pinned, runMovedTo: moved, inherited: moved },
+        {
+          name: "moved run, explicit model",
+          thread: moved,
+          runMovedTo: moved,
+          target: { model: pinned.model, options: { [effort.id]: true } },
+          inherited: moved,
+          expected: pinned,
+        },
         {
           name: "explicit options",
           thread: { instanceId: jcodeId, model: "jcode-route:next" },
@@ -4443,7 +4455,15 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           expected: { instanceId: jcodeId, model: "jcode-route:next" },
         },
       ];
-      for (const { name, thread: nextTurn, target, inherited = pinned, expected } of cases) {
+      for (const testCase of cases) {
+        const {
+          name,
+          thread: nextTurn,
+          runMovedTo,
+          target,
+          inherited = pinned,
+          expected,
+        } = testCase;
         const commands: Array<OrchestrationV2ServerCommand> = [];
         const task = makeSubagent({
           id: taskId,
@@ -4462,6 +4482,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               ...run,
               providerInstanceId: jcodeId,
               modelSelection: pinned,
+              ...(runMovedTo === undefined ? {} : { liveModelSelection: runMovedTo }),
             })),
           };
         };

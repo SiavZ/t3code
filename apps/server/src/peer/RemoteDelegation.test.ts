@@ -1014,6 +1014,7 @@ const seedParent = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
   parentModelSelection: ModelSelection = modelSelection,
   threadModelSelection = parentModelSelection,
+  startedModelSelection?: ModelSelection,
 ) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -1100,7 +1101,12 @@ const seedParent = (
             threadId: parentThreadId,
             ordinal: 1,
             providerInstanceId: instanceId,
-            modelSelection: parentModelSelection,
+            ...(startedModelSelection === undefined
+              ? { modelSelection: parentModelSelection }
+              : {
+                  modelSelection: startedModelSelection,
+                  liveModelSelection: parentModelSelection,
+                }),
             providerThreadId,
             userMessageId: MessageId.make("message:seed-user:laptop-parent"),
             rootNodeId: parentRootNode,
@@ -1197,6 +1203,8 @@ const setupDelegation = (options?: {
   readonly access?: AuthMcpClientAccess;
   readonly parentModelSelection?: ModelSelection;
   readonly threadModelSelection?: ModelSelection;
+  /** What the parent's run started on, when it has since moved to `parentModelSelection`. */
+  readonly startedModelSelection?: ModelSelection;
   readonly startRemote?: boolean;
   readonly box?: BoxOptions;
 }) =>
@@ -1210,7 +1218,12 @@ const setupDelegation = (options?: {
     const a = yield* makeLaptop(database, offers);
     if (options?.startRemote) yield* a.remote.start();
     yield* linkTo(a.links, b, options?.access ?? "full-access");
-    yield* seedParent(a, options?.parentModelSelection, options?.threadModelSelection);
+    yield* seedParent(
+      a,
+      options?.parentModelSelection,
+      options?.threadModelSelection,
+      options?.startedModelSelection,
+    );
     return { thread, b, offers, database, a };
   });
 
@@ -1425,6 +1438,7 @@ it.effect("a task named only by environment inherits the parent's model, within 
         parentModelSelection,
         // The user already picked another model for the next turn.
         threadModelSelection: { ...modelSelection, model: "gpt-next" },
+        startedModelSelection: { ...modelSelection, model: "gpt-started" },
       });
 
       const result = yield* a.call("delegate_task", {

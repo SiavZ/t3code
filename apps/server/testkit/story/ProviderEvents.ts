@@ -1116,6 +1116,33 @@ export const ProviderEvents = {
       }),
     ),
 
+  /** The running turn moved to another model: a live steer's selection, or the agent's fallback. */
+  turnModelChanged: (
+    threadId: ThreadId,
+    change:
+      | { readonly liveSelection: ModelSelection }
+      | { readonly modelChange: { readonly from: string; readonly to: string } },
+  ) =>
+    builder(threadId, "turn model changed", (turn) =>
+      Effect.succeed({
+        events: [
+          {
+            type: "thread_model_selection.updated",
+            driver: turn.driver,
+            threadId: turn.threadId,
+            instanceId: turn.instanceId,
+            runAttemptId: turn.attemptId,
+            ...change,
+            changes: [],
+          },
+        ],
+        ingested: (event) =>
+          event.type === "run.updated" &&
+          event.payload.id === turn.runId &&
+          event.payload.liveModelSelection !== undefined,
+      }),
+    ),
+
   /** The adapter sends the turn's stored root node again unchanged, as it does with each delta. */
   rootNodeRepeated: (threadId: ThreadId) =>
     builder(

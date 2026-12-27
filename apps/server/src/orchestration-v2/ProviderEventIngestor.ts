@@ -35,6 +35,7 @@ import {
 } from "../telemetry/ProviderUsageAnalytics.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { inheritedModelSelection } from "../mcp/delegatedTaskModes.ts";
 import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -152,6 +153,30 @@ function withPlanStepDurations(
   };
 }
 
+type ModelSelectionReport = Extract<
+  ProviderAdapter.ProviderAdapterEvent,
+  { readonly type: "thread_model_selection.updated" }
+>;
+
+/** `current` with the agent's own change; the same object when it holds something newer. */
+function withAgentSelectionChange(
+  current: ModelSelection,
+  { instanceId, modelChange, changes }: ModelSelectionReport,
+): ModelSelection {
+  if (current.instanceId !== instanceId) return current;
+  const model = modelChange?.from === current.model ? modelChange.to : current.model;
+  let changed = model !== current.model;
+  const options = current.options?.map((option) => {
+    const change = changes.find(
+      (candidate) => candidate.id === option.id && candidate.from === option.value,
+    );
+    if (change === undefined) return option;
+    changed = true;
+    return { ...option, value: change.to };
+  });
+  return changed ? { ...current, model, ...(options ? { options } : {}) } : current;
+}
+
 const CONVERSATION_RUN_STATUSES = new Set<OrchestrationV2Run["status"]>([
   "completed",
   "interrupted",
@@ -219,6 +244,8 @@ export interface ProviderEventIngestInput {
   readonly commandId?: CommandId;
   readonly threadId: ThreadId;
   readonly runId?: RunId;
+  /** The attempt of `runId` that received the event. */
+  readonly runAttemptId?: RunAttemptId;
   readonly nodeId?: NodeId;
   readonly rawEventId?: RawEventId;
   readonly event: ProviderAdapter.ProviderAdapterEvent;
@@ -610,6 +637,54 @@ export const layer: Layer.Layer<
       return events;
     });
 
+    /**
+     * Subagents inherit what the turn runs on, which a newer pick on the thread may not name.
+     * Written before the thread follows, so a task delegated in between already inherits it.
+     */
+    const followLiveSelection = Effect.fn("ProviderEventIngestor.followLiveSelection")(function* (
+      input: ProviderEventIngestInput,
+      report: ModelSelectionReport,
+    ) {
+      const { runId, runAttemptId } = input;
+      // A late report from an earlier run or a replaced attempt says nothing about this turn.
+      if (
+        runId === undefined ||
+        runAttemptId === undefined ||
+        (report.runAttemptId ?? runAttemptId) !== runAttemptId
+      ) {
+        return [];
+      }
+      const records = yield* projections
+        .getThreadRecords(input.threadId, ["runs"], { runIds: [runId] })
+        .pipe(Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.succeed(null) }));
+      const run = records?.runs[0];
+      if (records === null || run === undefined) return [];
+      const current = inheritedModelSelection(records.thread.modelSelection, run);
+      const live = report.liveSelection ?? withAgentSelectionChange(current, report);
+      if (
+        live === current ||
+        live.instanceId !== run.providerInstanceId ||
+        modelSelectionsEqual(live, run.liveModelSelection ?? run.modelSelection)
+      ) {
+        return [];
+      }
+      const { delegatedCompletion: _delegatedCompletion, ...runWithoutDelegatedCompletion } = run;
+      const event = yield* makeDomainEvent(input, {
+        type: "run.updated",
+        payload: { ...runWithoutDelegatedCompletion, liveModelSelection: live },
+      });
+      const { storedEvents } = yield* eventSink
+        .writeIfRunCurrent({
+          threadId: input.threadId,
+          runId,
+          activeAttemptId: runAttemptId,
+          expectedStatus: "running",
+          events: [event],
+        })
+        .pipe(retryLockTimeout);
+      return storedEvents;
+    });
+
     const normalize: (
       input: ProviderEventIngestInput,
       compareAtCommit?: boolean,
@@ -647,35 +722,20 @@ export const layer: Layer.Layer<
               ];
             }
             case "thread_model_selection.updated": {
-              const { instanceId, modelChange, changes } = input.event;
               const thread = yield* projections.getThread(input.event.threadId).pipe(
                 Effect.catchTags({
                   ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
                 }),
               );
-              const current = thread?.modelSelection;
-              if (thread === null || current?.instanceId !== instanceId) return [];
-              const model = modelChange?.from === current.model ? modelChange.to : current.model;
-              let changed = model !== current.model;
-              const options = current.options?.map((option) => {
-                const change = changes.find(
-                  (candidate) => candidate.id === option.id && candidate.from === option.value,
-                );
-                if (change === undefined) return option;
-                changed = true;
-                return { ...option, value: change.to };
-              });
-              if (!changed) return [];
+              if (thread === null) return [];
+              const modelSelection = withAgentSelectionChange(thread.modelSelection, input.event);
+              if (modelSelection === thread.modelSelection) return [];
               const now = yield* DateTime.now;
               return [
                 yield* makeDomainEvent(input, {
                   type: "thread.model-selection-updated",
                   threadId: thread.id,
-                  payload: {
-                    ...thread,
-                    modelSelection: { ...current, model, ...(options ? { options } : {}) },
-                    updatedAt: now,
-                  },
+                  payload: { ...thread, modelSelection, updatedAt: now },
                   occurredAt: now,
                 }),
               ];
@@ -940,6 +1000,19 @@ export const layer: Layer.Layer<
         /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
         Effect.fnUntraced(
           function* (input) {
+            const followed =
+              input.event.type === "thread_model_selection.updated"
+                ? yield* followLiveSelection(input, input.event).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProviderEventPublishError({
+                          providerSessionId: input.providerSessionId,
+                          eventCount: 1,
+                          cause,
+                        }),
+                    ),
+                  )
+                : [];
             const compareAtCommit =
               input.event.type === "node.updated" &&
               input.event.node.kind === "tool_call" &&
@@ -948,7 +1021,7 @@ export const layer: Layer.Layer<
               input.writeIfProviderThreadOwner === undefined;
             const events = yield* normalize(input, compareAtCommit);
             if (events.length === 0) {
-              return [];
+              return followed;
             }
             const guardPendingRequestCancellations =
               input.event.type === "turn.terminal" ||
@@ -974,7 +1047,7 @@ export const layer: Layer.Layer<
             }
             if (input.writeIfRunCurrent === undefined) {
               const update = events[0];
-              return yield* eventSink
+              const stored = yield* eventSink
                 .write({
                   ...(compareAtCommit && { skipUnchangedNode: true }),
                   ...(events.every((event) => decodedEvents.has(event)) && { decoded: true }),
@@ -990,6 +1063,7 @@ export const layer: Layer.Layer<
                   events,
                 })
                 .pipe(retryLockTimeout, Effect.mapError(mapWriteError));
+              return followed.length === 0 ? stored : [...followed, ...stored];
             }
             const result = yield* eventSink
               .writeIfRunCurrent({
