@@ -963,7 +963,7 @@ export const OrchestrationV2Run = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
   /**
-   * What the turn moved to after it started on `modelSelection`: a steer the provider applied
+   * What the turn moved to after it started on `modelSelection`: a selection the provider applied
    * live, or the provider's own fallback. Lifecycle writes that omit it keep the stored one.
    */
   liveModelSelection: Schema.optional(ModelSelection),

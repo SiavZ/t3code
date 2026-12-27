@@ -4358,7 +4358,25 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       };
       const sonnet: ModelSelection = { ...opus, model: "claude-sonnet-4-6" };
 
-      const hSteer = yield* makeClaudeHarness({ modelSelection: opus });
+      const effort = (value: string): ModelSelection => ({
+        ...sonnet,
+        options: [{ id: "effort", value }],
+      });
+
+      const hSteer = yield* makeClaudeHarness({
+        modelSelection: opus,
+        query: {
+          onApplyFlagSettings: ({ effortLevel }) =>
+            effortLevel === "medium"
+              ? Effect.fail(
+                  new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
+                    method: "applyFlagSettings",
+                    cause: new Error("Refused."),
+                  }),
+                )
+              : Effect.void,
+        },
+      });
       const turn = yield* hSteer.startTurn("Run the slow build.");
       yield* hSteer.steerTurn(turn, "Which model are you?", { modelSelection: sonnet });
       assert.deepEqual(hSteer.claude.selectionWrites(), [
@@ -4369,6 +4387,23 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       // Subagents inherit the model the turn moved to, so the switch is reported.
       const moved = yield* hSteer.harness.awaitEventOf("thread_model_selection.updated");
       assert.deepEqual([moved.runAttemptId, moved.liveSelection], [turn.attemptId, sonnet]);
+      // So is an effort picked mid-turn, but not one Claude Code refuses or a model kept for later.
+      for (const modelSelection of [effort("low"), effort("medium"), opus]) {
+        yield* hSteer.runtime.applyModelSelection!({
+          providerThread: hSteer.providerThread,
+          modelSelection,
+        });
+      }
+      yield* hSteer.finishTurn();
+      assert.deepEqual(
+        hSteer.harness
+          .eventsOf("thread_model_selection.updated")
+          .map((e) => [e.runAttemptId, e.liveSelection]),
+        [
+          [turn.attemptId, sonnet],
+          [turn.attemptId, effort("low")],
+        ],
+      );
 
       const hWake = yield* makeClaudeHarness({ modelSelection: opus });
       yield* hWake.startTurn("Kick off.");

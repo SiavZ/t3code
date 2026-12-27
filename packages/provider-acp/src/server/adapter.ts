@@ -11820,7 +11820,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // Re-applying the thread's mode would undo a deliberate exit, such as leaving plan mode once
         // the plan was approved. Report it instead, so picking the old mode again is a real change.
         // Likewise a model the agent kept after declining the pick, so it is not proposed again.
-        const reportAgentSelectionChanges = Effect.fnUntraced(function* (threadId: ThreadId) {
+        const reportAgentSelectionChanges = Effect.fnUntraced(function* ({
+          threadId,
+          attemptId,
+        }: ActiveAcpTurn["input"]) {
           const selection = yield* Ref.get(activeSelection);
           if (selection === null) return;
           // Only a model the agent offers was proposed; unadvertised "default"/"auto" stay agent-controlled.
@@ -11864,6 +11867,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             type: "thread_model_selection.updated",
             driver,
             threadId,
+            runAttemptId: attemptId,
             instanceId: selection.instanceId,
             ...(modelChange === undefined ? {} : { modelChange }),
             changes,
@@ -11985,7 +11989,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               },
             });
           }
-          yield* reportAgentSelectionChanges(context.input.threadId);
+          yield* reportAgentSelectionChanges(context.input);
           const executedModel =
             flavor.executedModel === undefined
               ? undefined

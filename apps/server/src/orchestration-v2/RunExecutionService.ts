@@ -515,7 +515,12 @@ export function routeProviderEvent(
       ];
     }
     case "thread_model_selection.updated":
-      return [event.threadId === input.threadId, state];
+      // A late report from an earlier run or a replaced attempt says nothing about this turn.
+      return [
+        event.threadId === input.threadId &&
+          (event.runAttemptId ?? input.attemptId) === input.attemptId,
+        state,
+      ];
     case "provider_thread.updated": {
       const belongs =
         state.ownedProviderThreadIds.has(event.providerThread.id) ||
@@ -2012,27 +2017,26 @@ export const layer: Layer.Layer<
             providerInstanceId: input.run.providerInstanceId,
             threadId: input.run.threadId,
             runId: input.run.id,
-            runAttemptId: input.attempt.id,
             nodeId: input.rootNode.id,
             event: deliveredEvent,
-            ...(isRootProviderThreadUpdate
-              ? rootTerminalAlreadySeen
+            ...(isRootProviderThreadUpdate && rootTerminalAlreadySeen
+              ? {
+                  writeIfProviderThreadOwner: {
+                    providerThreadId: input.providerThread.id,
+                    runId: input.run.id,
+                    activeAttemptId: input.attempt.id,
+                    expectedLastRunOrdinal: input.run.ordinal,
+                  },
+                }
+              : isRootProviderThreadUpdate || event.type === "thread_model_selection.updated"
                 ? {
-                    writeIfProviderThreadOwner: {
-                      providerThreadId: input.providerThread.id,
-                      runId: input.run.id,
-                      activeAttemptId: input.attempt.id,
-                      expectedLastRunOrdinal: input.run.ordinal,
-                    },
-                  }
-                : {
                     writeIfRunCurrent: {
                       runId: input.run.id,
                       activeAttemptId: input.attempt.id,
                       expectedStatus: "running" as const,
                     },
                   }
-              : {}),
+                : {}),
           });
           if (
             event.type === "turn.terminal" ||
