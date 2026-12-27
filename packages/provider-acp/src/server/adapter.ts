@@ -2237,6 +2237,11 @@ interface ActiveAcpTurn {
   unsettledReplyVerifyFiber: Fiber.Fiber<void> | undefined;
   /** `replyEndsWithUsageUpdate`: output arrived and its closing `usage_update` has not. */
   replyOpen: boolean;
+  /**
+   * The agent declined a user's steer, so the message is queued behind this run. The run then no
+   * longer stays open for a parked agent turn, which the message replaces.
+   */
+  userMessageWaits: boolean;
   /** The agent's own id for this turn's prompt, from `forkFromTurn.nativeTurnId`. */
   nativePromptId: string | undefined;
   /** Clock millis of the prompt's last progress, for `promptInactivityTimeout`. */
@@ -3657,6 +3662,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const reportedBackgroundTaskLabels = new Map<string, string>();
         // Bumped by each wait, so only the latest wait's limit releases its tasks.
         let awaitedHoldGeneration = 0;
+        let endedAwaitedReleaseGeneration = 0;
         // Background command task id → the completed turn that owns its row. Ended commands stay,
         // bounded, so a later authoritative terminal still corrects the row on its run.
         const detachedBackgroundCommands = yield* Ref.make<ReadonlyMap<string, ActiveAcpTurn>>(
@@ -3888,6 +3894,32 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const endedBackgroundTaskIds = yield* Ref.make<ReadonlySet<string>>(new Set());
         const endedBackgroundTaskIdLimit = 128;
 
+        const dropEndedAwaitedTasks = Effect.fnUntraced(function* (sessionId: string) {
+          const listed = (yield* Ref.get(providerThreadByNativeSessionId)).get(sessionId);
+          yield* reconcileSettledDetachedAwaitedTasks(
+            sessionId,
+            new Set(listed?.pendingBackgroundTasks?.map((task) => task.taskId)),
+          );
+        });
+        // The wake's own turn drops an ended task when it starts; this covers a task that wakes
+        // nobody, without showing the thread as done in between. An open agent turn may be that
+        // wake with nothing to show yet, so its end starts the grace again.
+        const releaseEndedAwaitedTasks = (sessionId: string) =>
+          Effect.suspend(() => {
+            const generation = ++endedAwaitedReleaseGeneration;
+            return Effect.sleep(ENDED_AWAITED_TASK_GRACE).pipe(
+              Effect.andThen(
+                Effect.suspend(() =>
+                  generation !== endedAwaitedReleaseGeneration || isAgentTurnOpen(sessionId)
+                    ? Effect.void
+                    : dropEndedAwaitedTasks(sessionId),
+                ),
+              ),
+              Effect.forkIn(sessionScope),
+              Effect.asVoid,
+            );
+          });
+
         const setBackgroundTaskRunning =
           /* Provider events include streaming deltas; avoid a span for each update. */
           Effect.fnUntraced(function* (taskId: string, running: boolean) {
@@ -3908,12 +3940,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             reportedBackgroundTaskLabels.delete(taskId);
             const sessionId = yield* Ref.get(activeSessionId);
             if (awaitedBackgroundTaskIds.delete(taskId) && sessionId !== null) {
-              // The wake's own turn drops the task when it starts; this covers a task that
-              // wakes nobody, without showing the thread as done in between.
-              yield* Effect.sleep(ENDED_AWAITED_TASK_GRACE).pipe(
-                Effect.andThen(reconcileSettledDetachedAwaitedTasks(sessionId, new Set([taskId]))),
-                Effect.forkIn(sessionScope),
-              );
+              yield* releaseEndedAwaitedTasks(sessionId);
             }
           });
 
@@ -6612,7 +6639,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           context: ActiveAcpTurn,
           ignoreTool?: (tool: AcpToolCallState) => boolean,
         ): boolean => {
-          if (isAgentTurnOpen(context.nativeThreadId)) return true;
+          if (
+            isAgentTurnOpen(context.nativeThreadId) &&
+            !(context.userMessageWaits && agentTurn?.state === "waiting")
+          )
+            return true;
           if (flavor.wakeOnDetachedRequest && agentRequests.size > 0) return true;
           if (flavor.toolOutlivesPrompt !== undefined) {
             // A tool that never started has nothing to report later.
@@ -10755,6 +10786,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     // The agent ignores answers to an ended turn's requests, and they pin the run.
                     if (notice.state === "ended") {
                       yield* cancelPendingRuntimeRequests({ stopMcpCalls: false });
+                      yield* releaseEndedAwaitedTasks(notice.sessionId);
                     }
                     const context = yield* Ref.get(activeTurn);
                     if (context !== null) yield* rearmDeferredFinalize(context);
@@ -11776,6 +11808,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               }
               yield* stopIdleOutlivingSubagents();
               yield* Ref.set(lastTurnRoute, null);
+              // Nothing wakes after Stop, and no end report follows to release the rows.
+              const sessionId = yield* Ref.get(activeSessionId);
+              if (awaitedTaskHold !== undefined && sessionId !== null) {
+                yield* dropEndedAwaitedTasks(sessionId);
+              }
             }),
           );
         });
@@ -13450,6 +13487,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               unsettledReplyVerifyGeneration: 0,
               unsettledReplyVerifyFiber: undefined,
               replyOpen: false,
+              userMessageWaits: false,
               nativePromptId: undefined,
               lastProgressAt: 0,
               lastBackgroundProgressTokens: undefined,
@@ -14423,13 +14461,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   Effect.catchIf(
                     (error) => steering.declined?.(error) === true,
                     () =>
-                      Effect.fail(
-                        new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                      Effect.gen(function* () {
+                        // A notice from T3 or another agent must not cost the parked work.
+                        if (turnInput.message.createdBy === "user") {
+                          context.userMessageWaits = true;
+                          yield* rearmDeferredFinalize(context);
+                        }
+                        return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
                           driver,
                           providerThreadId: turnInput.providerThread.id,
                           providerTurnId: turnInput.providerTurnId,
-                        }),
-                      ),
+                        });
+                      }),
                   ),
                 );
               let steerConfirmed = true;
