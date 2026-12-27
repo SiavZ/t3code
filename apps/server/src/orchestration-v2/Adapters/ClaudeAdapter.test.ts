@@ -4363,20 +4363,16 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         options: [{ id: "effort", value }],
       });
 
-      const hSteer = yield* makeClaudeHarness({
-        modelSelection: opus,
-        query: {
-          onApplyFlagSettings: ({ effortLevel }) =>
-            effortLevel === "medium"
-              ? Effect.fail(
-                  new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
-                    method: "applyFlagSettings",
-                    cause: new Error("Refused."),
-                  }),
-                )
-              : Effect.void,
-        },
+      const refused = new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
+        method: "applyFlagSettings",
+        cause: new Error("Refused."),
       });
+      const query: FakeClaudeQueryOptions = {
+        onApplyFlagSettings: ({ effortLevel }) =>
+          effortLevel === "medium" ? Effect.fail(refused) : Effect.void,
+      };
+
+      const hSteer = yield* makeClaudeHarness({ modelSelection: opus, query });
       const turn = yield* hSteer.startTurn("Run the slow build.");
       yield* hSteer.steerTurn(turn, "Which model are you?", { modelSelection: sonnet });
       assert.deepEqual(hSteer.claude.selectionWrites(), [
@@ -4404,6 +4400,56 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
           [turn.attemptId, effort("low")],
         ],
       );
+
+      // Refused settings leave the turn on the steer's model with those it already had.
+      const wide = { id: "contextWindow", value: "1m" };
+      const hPartial = yield* makeClaudeHarness({
+        modelSelection: {
+          ...opus,
+          options: [
+            { id: "effort", value: "low" },
+            { id: "fastMode", value: true },
+          ],
+        },
+        query,
+      });
+      const partial = yield* hPartial.startTurn("Run the slow build.");
+      // The server retries a failed steer; the switch is still reported once.
+      for (const text of ["Use Sonnet.", "Use Sonnet."]) {
+        const failure = yield* hPartial
+          .steerTurn(partial, text, {
+            modelSelection: { ...sonnet, options: [{ id: "effort", value: "medium" }, wide] },
+          })
+          .pipe(Effect.flip);
+        assert.strictEqual(failure.cause, refused);
+      }
+      // The turn left Opus, so picking it again waits for the next turn like any other model.
+      yield* hPartial.runtime.applyModelSelection!({
+        providerThread: hPartial.providerThread,
+        modelSelection: opus,
+      });
+      const writes = [...hPartial.claude.selectionWrites()];
+      assert.lengthOf(hPartial.claude.offers(), 1);
+      yield* hPartial.finishTurn();
+      assert.deepEqual(
+        hPartial.harness
+          .eventsOf("thread_model_selection.updated")
+          .map((e) => [e.runAttemptId, e.liveSelection, e.modelChange, e.changes]),
+        [
+          [
+            partial.attemptId,
+            { ...sonnet, options: [wide, { id: "effort", value: "low" }] },
+            undefined,
+            [],
+          ],
+        ],
+      );
+      assert.deepEqual(writes, [
+        { model: "claude-sonnet-4-6[1m]" },
+        { effortLevel: "medium", fastMode: null, ultracode: null },
+        { model: "claude-sonnet-4-6[1m]" },
+        { effortLevel: "medium", fastMode: null, ultracode: null },
+      ]);
 
       const hWake = yield* makeClaudeHarness({ modelSelection: opus });
       yield* hWake.startTurn("Kick off.");

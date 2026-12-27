@@ -115,7 +115,11 @@ import * as LaunchedChild from "../../process/launchedChild.ts";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { applyClaudePromptEffortPrefix, SLASH_COMMAND_PATTERN } from "@t3tools/shared/model";
+import {
+  applyClaudePromptEffortPrefix,
+  createModelSelection,
+  SLASH_COMMAND_PATTERN,
+} from "@t3tools/shared/model";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import {
@@ -247,6 +251,7 @@ import {
   resolveClaudeCatalogContextWindowTokens,
   type ClaudeModelCatalog,
   getClaudeCatalogModelCapabilities,
+  resolveClaudeCatalogEffort,
   resolveClaudeModelSlug,
   resolveClaudeReportedModelSlug,
   scopeClaudeModelCatalog,
@@ -2531,6 +2536,28 @@ function claudeLiveSelectionFlagSettings(
     fastMode: selection.settings.fastMode ?? null,
     ultracode: selection.settings.ultracode ?? null,
   };
+}
+
+/** `requested` when only its model applied: the process keeps the flag settings in `live`. */
+function claudeSelectionWithLiveFlags(
+  requested: ModelSelection,
+  live: CompiledClaudeModelSelection,
+  catalog: ClaudeModelCatalog,
+): ModelSelection {
+  const { optionDescriptors = [] } = getClaudeCatalogModelCapabilities(catalog, requested.model);
+  const effort = live.effort && resolveClaudeCatalogEffort(catalog, requested.model, live.effort);
+  return createModelSelection(requested.instanceId, requested.model, [
+    ...(requested.options ?? []).filter(
+      ({ id }) => id !== "effort" && id !== "fastMode" && id !== "ultracode",
+    ),
+    ...(effort ? [{ id: "effort", value: effort }] : []),
+    ...["fastMode", "ultracode"].flatMap((id) => {
+      const value = live.settings[id];
+      return value !== undefined && optionDescriptors.some((option) => option.id === id)
+        ? [{ id, value }]
+        : [];
+    }),
+  ]);
 }
 
 // A delegated child is its own SDK session, so Claude Code gives it the main-conversation cache
@@ -15367,7 +15394,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           yield* (
             live.selection.queryIdentity === "" ||
             live.selection.apiModelId !== selection.apiModelId
-              ? live.query.setModel(selection.apiModelId)
+              ? live.query.setModel(selection.apiModelId).pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      // The process is on this model even if it refuses the settings below.
+                      live.selection = {
+                        ...live.selection,
+                        apiModelId: selection.apiModelId,
+                        queryIdentity: "",
+                      };
+                    }),
+                  ),
+                )
               : Effect.void
           ).pipe(
             Effect.andThen(
@@ -15395,21 +15433,31 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const applySelectionToTurn = Effect.fnUntraced(function* (
           live: ClaudeLiveQueryContext,
           selection: CompiledClaudeModelSelection,
-          liveSelection: ModelSelection | undefined,
+          requested: ModelSelection,
         ) {
           const turn = yield* Ref.get(activeTurn);
-          yield* applySelectionLive(live, selection);
-          if (turn === null) return;
-          yield* emitProviderEvent({
-            type: "thread_model_selection.updated",
-            driver: CLAUDE_PROVIDER,
-            threadId: turn.input.threadId,
-            instanceId: turn.input.modelSelection.instanceId,
-            runAttemptId: turn.input.attemptId,
-            liveSelection,
-            changes: [],
-          });
-        });
+          const report = (liveSelection: ModelSelection) =>
+            turn === null
+              ? Effect.void
+              : emitProviderEvent({
+                  type: "thread_model_selection.updated",
+                  driver: CLAUDE_PROVIDER,
+                  threadId: turn.input.threadId,
+                  instanceId: turn.input.modelSelection.instanceId,
+                  runAttemptId: turn.input.attemptId,
+                  liveSelection,
+                  changes: [],
+                });
+          const { apiModelId } = live.selection;
+          yield* applySelectionLiveUnlocked(live, selection).pipe(
+            Effect.onError(() =>
+              live.selection.apiModelId === apiModelId
+                ? Effect.void
+                : report(claudeSelectionWithLiveFlags(requested, live.selection, modelCatalog)),
+            ),
+          );
+          yield* report(requested);
+        }, selectionApplyLock.withPermits(1));
 
         // Runs while a wake may be in flight; a failed or unanswered apply must not cost it.
         // The cleared identity makes the next turn retry.
@@ -16851,7 +16899,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 currentTurn.appContextOffered = appContextOffered;
               }
             };
-            if (liveSteerSelection !== undefined) {
+            if (liveSteerSelection !== undefined && turnInput.modelSelection !== undefined) {
               // Before the steer is offered: the turn is on it even if the offer fails.
               yield* applySelectionToTurn(existing, liveSteerSelection, turnInput.modelSelection);
             }
