@@ -3,6 +3,7 @@ import {
   EnvironmentId,
   ProviderInstanceId,
   ProviderSessionId,
+  ScheduledTaskId,
   ThreadId,
   type ModelSelection,
   type ProviderUserInputAnswers,
@@ -2296,19 +2297,27 @@ describe("AcpRegistryAdapter", () => {
           const { reg, followUp, runs } = yield* openFollowUp();
           yield* report(reg.controller(), "waiting");
           const { id } = yield* followUp.awaitStarted();
-          const notice = yield* Effect.flip(
-            reg.harness.session.steerTurn({
-              threadId: reg.threadId,
-              runId: followUp.runId,
-              providerThread: reg.thread.currentProviderThread(),
-              providerTurnId: id,
-              message: AdapterHarness.turnMessage("A delegated task finished.", {
-                createdBy: "agent",
-                creationSource: "server",
-              }),
+          for (const message of [
+            AdapterHarness.turnMessage("A delegated task finished.", {
+              createdBy: "agent",
+              creationSource: "server",
             }),
-          );
-          assert.equal(notice._tag, "ProviderAdapterSteerDeclinedError");
+            AdapterHarness.turnMessage("Check CI.", {
+              createdBy: "user",
+              scheduledTaskId: ScheduledTaskId.make("check-ci"),
+            }),
+          ]) {
+            const notice = yield* Effect.flip(
+              reg.harness.session.steerTurn({
+                threadId: reg.threadId,
+                runId: followUp.runId,
+                providerThread: reg.thread.currentProviderThread(),
+                providerTurnId: id,
+                message,
+              }),
+            );
+            assert.equal(notice._tag, "ProviderAdapterSteerDeclinedError");
+          }
           yield* TestClock.adjust("1 hour");
           assert.deepEqual(runs(), ["completed"], "a notice does not cost the parked work");
 
