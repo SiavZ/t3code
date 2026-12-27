@@ -5897,14 +5897,13 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           threadId,
         });
       }
-      let reportedTurnRunning = scenario === "agent-running";
-      if (scenario === "agent-running" || scenario === "agent-waiting") {
+      let reportedTurnState =
+        scenario === "agent-running" ? "running" : scenario === "agent-waiting" ? "waiting" : null;
+      if (reportedTurnState !== null) {
         const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const get = vi.spyOn(sessions, "get").mockReturnValue(
           Effect.succeedSome({
-            reportedTurnState: Effect.sync(() =>
-              reportedTurnRunning ? "running" : scenario === "agent-waiting" ? "waiting" : null,
-            ),
+            reportedTurnState: Effect.sync(() => reportedTurnState),
           } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime),
         );
         yield* Effect.addFinalizer(() => Effect.sync(() => get.mockRestore()));
@@ -5928,7 +5927,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         });
       }
       const before = yield* orchestrator.getThreadProjection(threadId);
-      if (scenario === "agent-running") {
+      if (reportedTurnState !== null) {
         // The recovery worker rebuilds the command on every tick.
         const tick = Effect.gen(function* () {
           yield* TestClock.adjust("5 seconds");
@@ -5942,7 +5941,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         });
         for (let i = 0; i < 3; i++) assert.equal(yield* tick, before.runs.length);
         // Once that turn ends without a run, the resume is sent: one tick renews its id, the next sends.
-        reportedTurnRunning = false;
+        reportedTurnState = null;
         assert.equal(yield* tick, before.runs.length);
         assert.equal(yield* tick, before.runs.length + 1);
         yield* tick;

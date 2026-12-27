@@ -8791,8 +8791,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.runtimeRequests.some((request) => request.status === "pending") ||
         (projection.thread.snoozedUntil != null &&
           DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now)) ||
-        // The agent already continued the limited turn itself; a prompt would run it twice.
-        (yield* reportedTurnState(projection)) === "running"
+        // The agent owns its retry while waiting as well as running. Fall back only after it ends.
+        (yield* reportedTurnState(projection)) !== null
       ) {
         yield* emit(
           events,
