@@ -2203,6 +2203,41 @@ describe("AcpRegistryAdapter", () => {
         }).pipe(Effect.provide(layerTest)),
     );
 
+    it.effect.each(["config", "models"])(
+      "inherits the live route behind an unadvertised default from %s without pinning it",
+      (source) =>
+        Effect.gen(function* () {
+          const route = "jcode-route:account-a";
+          const reg = yield* openJcode({
+            ...(source === "config"
+              ? { configOptions: [selectOpt("model", "model", route, [route])] }
+              : {
+                  models: {
+                    currentModelId: route,
+                    availableModels: [{ modelId: route, name: "A" }],
+                  },
+                }),
+            onPrompt: () => Effect.succeed(END_TURN),
+          });
+          for (const model of ["default", "auto"]) {
+            const turn = yield* reg.thread.startTurn("delegate", {
+              modelSelection: { ...reg.modelSelection, model },
+            });
+            yield* TestClock.adjust("3 seconds");
+            assert.equal((yield* turn.awaitTerminal()).status, "completed");
+            const events = reg.harness
+              .eventsOf("thread_model_selection.updated")
+              .filter((event) => event.runAttemptId === turn.attemptId);
+            assert.deepEqual(
+              events.map((e) => [e.liveSelection?.model, e.modelChange]),
+              [[route, undefined]],
+            );
+          }
+          assert.isEmpty(reg.controller().configWrites());
+          assert.isEmpty(reg.controller().modelWrites());
+        }).pipe(Effect.provide(layerTest)),
+    );
+
     it.effect("keeps the active model while forwarding a Jcode relay prompt", () =>
       Effect.gen(function* () {
         const prompts: string[] = [];
