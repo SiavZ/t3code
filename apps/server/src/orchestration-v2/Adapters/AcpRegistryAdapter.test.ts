@@ -2163,6 +2163,38 @@ describe("AcpRegistryAdapter", () => {
       }).pipe(Effect.provide(layerTest)),
     );
 
+    it.effect("keeps the active model for a buffered follow-up until the next prompt", () =>
+      Effect.gen(function* () {
+        const reg = yield* openJcode({
+          configOptions: [selectOpt("model", "model", "default", ["default", "next"])],
+          onPrompt: () => Effect.succeed(END_TURN),
+        });
+        const next = { ...reg.modelSelection, model: "next" };
+        const first = yield* reg.thread.startTurn("first");
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* first.awaitTerminal()).status, "completed");
+        yield* emit(reg.controller(), u.chunk("Already running."));
+        yield* Queue.take(reg.offered);
+        const wake = yield* reg.thread.startTurn("wake", {
+          ...reg.continuation,
+          modelSelection: next,
+        });
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* wake.awaitTerminal()).status, "completed");
+        assert.isEmpty(reg.controller().configWrites());
+        assert.deepEqual(
+          reg.harness
+            .eventsOf("thread_model_selection.updated")
+            .map((event) => [event.runAttemptId, event.liveSelection]),
+          [[wake.attemptId, reg.modelSelection]],
+        );
+        const prompt = yield* reg.thread.startTurn("next", { modelSelection: next });
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* prompt.awaitTerminal()).status, "completed");
+        assert.deepEqual(reg.controller().configWrites(), [{ configId: "model", value: "next" }]);
+      }).pipe(Effect.provide(layerTest)),
+    );
+
     it.effect.each([true, false])("follow-up turn with a silent step, turns listed: %s", (listed) =>
       Effect.gen(function* () {
         let prompts = 0;
