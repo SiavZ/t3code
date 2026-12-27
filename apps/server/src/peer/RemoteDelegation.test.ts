@@ -923,6 +923,24 @@ const makeLaptop = (
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
           Layer.provide(
+            ProviderRegistryMock.layer([
+              {
+                ...boxClaude,
+                instanceId,
+                models: [
+                  {
+                    slug: "ultracode-model",
+                    name: "Ultracode model",
+                    isCustom: false,
+                    capabilities: {
+                      optionDescriptors: [{ id: "ultracode", label: "Ultracode", type: "boolean" }],
+                    },
+                  },
+                ],
+              },
+            ]),
+          ),
+          Layer.provide(
             Layer.effect(
               ThreadManagement.ThreadManagementService,
               Effect.gen(function* () {
@@ -1464,6 +1482,37 @@ it.effect("a task named only by environment inherits the parent's model, within 
       expect(broader.isError).toBe(true);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  { inherited: "low", override: "ultracode", expected: "xhigh" },
+  { inherited: "ultracode", override: "low", expected: "low" },
+])(
+  "combines legacy Ultracode effort $inherited with a remote $override override",
+  ({ inherited, override, expected }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({
+          parentModelSelection: {
+            instanceId,
+            model: "ultracode-model",
+            options: [
+              { id: "effort", value: inherited },
+              ...(inherited === "low" ? [{ id: "ultracode", value: false }] : []),
+            ],
+          },
+        });
+        const result = yield* a.call("delegate_task", {
+          task: "Run the suite on the box.",
+          target: { environmentId: box.environmentId, options: { effort: override } },
+        });
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        expect((yield* Ref.get(thread.launchedWith))?.modelSelection.options).toEqual([
+          { id: "effort", value: expected },
+          { id: "ultracode", value: true },
+        ]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a task there inherits confirmed options despite a pending picker change", () =>

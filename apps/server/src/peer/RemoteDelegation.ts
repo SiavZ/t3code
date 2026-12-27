@@ -36,10 +36,12 @@ import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { withLegacyUltracodeEffort } from "@t3tools/shared/model";
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import {
+  advertisedModel,
   inheritedModelSelection,
   providerOptionDescriptors,
   resolveInteractionMode,
@@ -326,10 +328,19 @@ const make = Effect.gen(function* () {
           message: "Pass target.model from orchestrator_capabilities with this environmentId.",
         });
       }
-      const inheritedOptions =
+      const picks =
         instanceId === inherited.instanceId && model === inherited.model
           ? inherited.options
           : undefined;
+      const provider = picks?.length
+        ? (yield* providerRegistry.getProviders).find((p) => p.instanceId === instanceId)
+        : undefined;
+      // The old effort also sets a toggle. Expand each side before one overrides the other.
+      const descriptors =
+        provider && target.options?.length
+          ? advertisedModel(provider, model)?.capabilities?.optionDescriptors
+          : undefined;
+      const inheritedOptions = withLegacyUltracodeEffort(descriptors, picks);
       // Only full access may pick an agent's own mode there, and the other side cannot see
       // that this thread already runs in one. Below that the task starts in the agent's default.
       const allowedOptions =
@@ -340,16 +351,9 @@ const make = Effect.gen(function* () {
             Effect.orElseSucceed(() => false),
           )))
           ? inheritedOptions
-          : withoutAgentModePicks(
-              inheritedOptions,
-              providerOptionDescriptors(
-                (yield* providerRegistry.getProviders).find(
-                  (provider) => provider.instanceId === instanceId,
-                ),
-              ),
-            );
+          : withoutAgentModePicks(inheritedOptions, providerOptionDescriptors(provider));
       // Keep explicit picks intact so the peer can reject duplicate ids. An empty list clears.
-      const overrides = target.options;
+      const overrides = withLegacyUltracodeEffort(descriptors, target.options);
       const options =
         overrides === undefined
           ? allowedOptions
