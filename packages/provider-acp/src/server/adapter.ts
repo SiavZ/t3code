@@ -3313,6 +3313,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* resetPublishedCatalogKey;
         });
         const activeSelection = yield* Ref.make<ModelSelection | null>(null);
+        let appliedCatalogModel = false;
         const activeInteractionMode = yield* Ref.make<ProviderInteractionMode | null>(null);
         // Mode values configureSession left the agent in; a later difference is the agent's own change.
         const configuredModes = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
@@ -11322,6 +11323,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           unsetOptionDefaults: NonNullable<ModelSelection["options"]> = [],
         ) {
           yield* Ref.set(activeSelection, null);
+          appliedCatalogModel = false;
           const requestedModel = flavor.resolveModelId?.(modelSelection) ?? modelSelection.model;
           // Invalid params is the agent refusing the value, and the runtime
           // raises the same code when the session's model option does not offer
@@ -11378,6 +11380,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               return false;
             }
             yield* recordAppliedModel(requestedModel);
+            appliedCatalogModel = true;
             return true;
           });
           let modelPending = false;
@@ -11850,24 +11853,22 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         ) {
           const selection = yield* Ref.get(activeSelection);
           if (selection === null) return;
-          // Only a model the agent offers was proposed; unadvertised "default"/"auto" stay agent-controlled.
+          // A replacement catalog may no longer list the original pick. Unadvertised defaults stay agent-controlled.
+          const config = yield* runtime.getConfigOptions;
           const modelOption =
-            flavor.applyModelSelection === undefined && flavor.resolveModelId === undefined
-              ? findModelConfigOption(yield* runtime.getConfigOptions)
+            appliedCatalogModel && flavor.resolveModelId === undefined
+              ? findModelConfigOption(config)
               : undefined;
           const modelChange =
             modelOption !== undefined &&
             modelOption.currentValue.length > 0 &&
-            modelOption.currentValue !== selection.model &&
-            flattenSelectChoices(modelOption.options).some(
-              (choice) => choice.value === selection.model,
-            )
+            modelOption.currentValue !== selection.model
               ? { from: selection.model, to: modelOption.currentValue }
               : undefined;
           const configured = yield* Ref.get(configuredModes);
           const live = yield* readModes;
           const changes: Array<{ id: string; from: string; to: string }> = [];
-          const options = selection.options?.map((option) => {
+          let options = selection.options?.map((option) => {
             const value = live.get(option.id);
             if (
               value === undefined ||
@@ -11880,7 +11881,23 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             changes.push({ id: option.id, from: option.value, to: value });
             return { ...option, value };
           });
-          if (changes.length === 0 && modelChange === undefined) return;
+          const effort = config.find(
+            (option) =>
+              option.category === "thought_level" &&
+              !flavor.ownedModelOptionIds?.includes(option.id),
+          );
+          const value = effort?.type === "select" ? acpChoiceId(effort.currentValue) : undefined;
+          const effortChanged =
+            effort !== undefined &&
+            value !== undefined &&
+            options?.find((option) => option.id === effort.id)?.value !== value;
+          if (effortChanged) {
+            options = [
+              ...(options ?? []).filter((option) => option.id !== effort.id),
+              { id: effort.id, value },
+            ];
+          }
+          if (changes.length === 0 && modelChange === undefined && !effortChanged) return;
           const confirmed = {
             ...selection,
             ...(modelChange === undefined ? {} : { model: modelChange.to }),
@@ -11905,7 +11922,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             threadId: turn.threadId,
             runAttemptId: turn.attemptId,
             instanceId: selection.instanceId,
-            ...(configuring && modelChange ? { modelChange } : { liveSelection: confirmed }),
+            ...(configuring && modelChange ? { modelChange } : {}),
+            ...(!configuring || effortChanged ? { liveSelection: confirmed } : {}),
             changes: continuation ? [] : changes,
           });
         });

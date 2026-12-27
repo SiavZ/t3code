@@ -2225,7 +2225,7 @@ describe("AcpRegistryAdapter", () => {
           const switchModel = () =>
             reg.controller().emitSessionUpdate({
               sessionUpdate: "config_option_update",
-              configOptions: [model("second")],
+              configOptions: [selectOpt("model", "model", "second", ["second"])],
             });
           yield* report("running");
           if (when === "before output") yield* switchModel();
@@ -2256,6 +2256,38 @@ describe("AcpRegistryAdapter", () => {
             when === "attached" ? 2 : 1,
           );
         }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("inherits a confirmed effort change without rewriting the next pick", () =>
+      Effect.gen(function* () {
+        const effort = (value: string) =>
+          selectOpt("reasoning_effort", "thought_level", value, ["medium", "high"]);
+        const reg = yield* openJcode({
+          configOptions: [effort("medium")],
+          onPrompt: (_p, _o, ctrl) =>
+            ctrl
+              .emitSessionUpdate({
+                sessionUpdate: "config_option_update",
+                configOptions: [effort("high")],
+              })
+              .pipe(Effect.as(END_TURN)),
+        });
+        const pick = (value: string) => ({
+          ...reg.modelSelection,
+          options: [{ id: "reasoning_effort", value }],
+        });
+        const turn = yield* reg.thread.startTurn("/effort high", {
+          modelSelection: pick("medium"),
+        });
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.deepEqual(
+          reg.harness
+            .eventsOf("thread_model_selection.updated")
+            .map((event) => [event.runAttemptId, event.liveSelection, event.changes]),
+          [[turn.attemptId, pick("high"), []]],
+        );
+      }).pipe(Effect.provide(layerTest)),
     );
 
     it.effect.each([true, false])("follow-up turn with a silent step, turns listed: %s", (listed) =>
