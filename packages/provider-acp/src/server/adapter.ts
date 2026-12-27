@@ -13247,7 +13247,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         };
 
         const startTurnUnlocked = Effect.fn("AcpAdapter.startTurn")(
-          function* (turnInput: ProviderAdapter.ProviderAdapterTurnInput) {
+          function* (requestedTurn: ProviderAdapter.ProviderAdapterTurnInput) {
+            let turnInput = requestedTurn;
             yield* awaitRuntimeTeardown();
             const existing = yield* Ref.get(activeTurn);
             if (existing !== null) {
@@ -13266,6 +13267,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
             const needsSessionActivation =
               (yield* Ref.get(activeSessionId)) !== requestedSessionId || restartAfterInterrupt;
+            const isContinuationTurn =
+              (postSettleContinuationEnabled || followsAgentWorkState) &&
+              acpIsProviderContinuationMessage(turnInput.message);
             if (needsSessionActivation) {
               const activated = yield* activateSession(requestedSessionId, turnInput.threadId);
               yield* Ref.set(activeSessionId, activated.sessionId);
@@ -13282,6 +13286,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               yield* Ref.set(activeInteractionMode, turnInput.runtimePolicy.interactionMode);
             } else {
               const configuredSelection = yield* Ref.get(activeSelection);
+              // The agent already started this reply. A newer picker choice is for the next prompt.
+              if (isContinuationTurn && configuredSelection !== null) {
+                turnInput = { ...turnInput, modelSelection: configuredSelection };
+              }
               const configuredInteractionMode = yield* Ref.get(activeInteractionMode);
               if (
                 configuredSelection === null ||
@@ -13330,17 +13338,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 providerThreadId: turnInput.providerThread.id,
               });
             }
-            yield* validateModelSelection(turnInput.modelSelection);
+            if (!isContinuationTurn) yield* validateModelSelection(turnInput.modelSelection);
             yield* Ref.set(lastTurnRoute, {
               threadId: turnInput.threadId,
               providerThreadId: turnInput.providerThread.id,
             });
             yield* Ref.set(suppressPostSettleMonitorPrompt, false);
             yield* Ref.set(handledBackgroundTaskIdsInActiveTurn, new Set());
-            // Continuations consume existing wake traffic without re-prompting ACP.
-            const isContinuationTurn =
-              (postSettleContinuationEnabled || followsAgentWorkState) &&
-              acpIsProviderContinuationMessage(turnInput.message);
             const isAppOwnedWakeTurn = acpIsAppOwnedWakeTurn(turnInput.message);
             if (!isAppOwnedWakeTurn) {
               yield* Ref.set(midTurnUnreportedCompletedTaskIds, new Set());
@@ -13518,6 +13522,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             } else if (carryover !== null) {
               yield* Effect.forEach(carryover.subagents, stopSubagentTranscriptFollower, {
                 discard: true,
+              });
+            }
+            if (!modelSelectionsEqual(turnInput.modelSelection, requestedTurn.modelSelection)) {
+              yield* emitProviderEvent({
+                type: "thread_model_selection.updated",
+                driver,
+                threadId: turnInput.threadId,
+                runAttemptId: turnInput.attemptId,
+                instanceId: turnInput.modelSelection.instanceId,
+                liveSelection: turnInput.modelSelection,
+                changes: [],
               });
             }
             yield* Ref.set(activeTurn, context);
