@@ -12863,7 +12863,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   return;
                 }
                 autoCompactThresholdReads.delete(context);
-                yield* reportLiveSelection(context.input, liveQuery.selection.modelSelection, from);
+                // The picker is matched by the thread's spelling, which can be an alias of `from`.
+                yield* reportLiveSelection(
+                  context.input,
+                  liveQuery.selection.modelSelection,
+                  selection.model,
+                );
               }
             }
           }
