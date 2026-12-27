@@ -161,11 +161,23 @@ type ModelSelectionReport = Extract<
 /** `current` with the agent's own change; the same object when it holds something newer. */
 function withAgentSelectionChange(
   current: ModelSelection,
-  { instanceId, modelChange, changes, liveSelection, commandSelectionFrom }: ModelSelectionReport,
+  {
+    instanceId,
+    modelChange,
+    changes,
+    liveSelection,
+    commandSelectionFrom,
+    commandOptionId,
+  }: ModelSelectionReport,
 ): ModelSelection {
   if (current.instanceId !== instanceId) return current;
   if (commandSelectionFrom && liveSelection?.instanceId === instanceId) {
-    return modelSelectionsEqual(current, commandSelectionFrom) ? liveSelection : current;
+    if (!modelSelectionsEqual(current, commandSelectionFrom)) return current;
+    if (commandOptionId === undefined) return liveSelection;
+    const confirmed = liveSelection.options?.find((option) => option.id === commandOptionId);
+    if (!confirmed) return current;
+    const options = (current.options ?? []).filter((option) => option.id !== commandOptionId);
+    return { ...current, options: [...options, confirmed] };
   }
   const model = modelChange?.from === current.model ? modelChange.to : current.model;
   let changed = model !== current.model;

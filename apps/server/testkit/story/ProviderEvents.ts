@@ -1120,7 +1120,11 @@ export const ProviderEvents = {
   turnModelChanged: (
     threadId: ThreadId,
     change:
-      | { readonly liveSelection: ModelSelection }
+      | {
+          readonly liveSelection: ModelSelection;
+          readonly commandSelectionFrom?: ModelSelection;
+          readonly commandOptionId?: string;
+        }
       | { readonly modelChange: { readonly from: string; readonly to: string } },
   ) =>
     builder(threadId, "turn model changed", (turn) =>

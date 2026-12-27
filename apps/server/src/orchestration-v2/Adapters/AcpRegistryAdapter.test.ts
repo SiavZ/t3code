@@ -2386,6 +2386,7 @@ describe("AcpRegistryAdapter", () => {
         Effect.gen(function* () {
           const reg = yield* openJcode({
             configOptions: [
+              selectOpt("model", "model", "jcode-route:account-b", ["jcode-route:account-b"]),
               selectOpt("reasoning_effort", "thought_level", "medium", ["medium", "high"]),
             ],
             onPrompt: () => Effect.succeed(END_TURN),
@@ -2398,6 +2399,8 @@ describe("AcpRegistryAdapter", () => {
             .filter((event) => event.commandSelectionFrom);
           assert.lengthOf(commands, 1);
           assert.deepEqual(commands[0]?.commandSelectionFrom, reg.modelSelection);
+          assert.equal(commands[0]?.liveSelection?.model, "jcode-route:account-b");
+          assert.equal(commands[0]?.commandOptionId, "reasoning_effort");
           assert.deepEqual(commands[0]?.liveSelection?.options, [
             { id: "reasoning_effort", value: "medium" },
           ]);
