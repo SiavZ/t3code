@@ -2202,51 +2202,60 @@ describe("AcpRegistryAdapter", () => {
         }).pipe(Effect.provide(layerTest)),
     );
 
-    it.effect("reports a confirmed model switch while the follow-up is still running", () =>
-      Effect.gen(function* () {
-        const model = (value: string) =>
-          selectOpt("model", "model", value, ["first", "second", "future"]);
-        const reg = yield* openJcode({
-          configOptions: [model("first")],
-          onPrompt: () => Effect.succeed(END_TURN),
-        });
-        const selection = { ...reg.modelSelection, model: "first" };
-        const prompt = yield* reg.thread.startTurn("first", { modelSelection: selection });
-        yield* TestClock.adjust("3 seconds");
-        assert.equal((yield* prompt.awaitTerminal()).status, "completed");
-        const report = (state: string) =>
-          reg.controller().emitExtNotification("_jcode/turn", {
-            sessionId: ROOT,
-            turn: { generation: "g", id: "2" },
-            state,
+    it.effect.each(["before output", "buffered", "attached"])(
+      "reports a confirmed model switch on the follow-up, %s",
+      (when) =>
+        Effect.gen(function* () {
+          const model = (value: string) =>
+            selectOpt("model", "model", value, ["first", "second", "future"]);
+          const reg = yield* openJcode({
+            configOptions: [model("first")],
+            onPrompt: () => Effect.succeed(END_TURN),
           });
-        yield* report("running");
-        yield* emit(reg.controller(), u.chunk("Working."));
-        yield* Queue.take(reg.offered);
-        const wake = yield* reg.thread.startTurn("wake", {
-          ...reg.continuation,
-          modelSelection: { ...selection, model: "future" },
-        });
-        yield* reg.awaitMarker("follow-up started");
-        yield* reg.controller().emitSessionUpdate({
-          sessionUpdate: "config_option_update",
-          configOptions: [model("second")],
-        });
-        yield* reg.awaitMarker("model changed");
-        assert.deepEqual(
-          reg.harness
-            .eventsOf("thread_model_selection.updated")
-            .map((event) => [event.runAttemptId, event.liveSelection, event.modelChange]),
-          [
-            [wake.attemptId, selection, undefined],
-            [wake.attemptId, { ...selection, model: "second" }, undefined],
-          ],
-        );
-        yield* report("ended");
-        yield* TestClock.adjust("3 seconds");
-        assert.equal((yield* wake.awaitTerminal()).status, "completed");
-        assert.lengthOf(reg.harness.eventsOf("thread_model_selection.updated"), 2);
-      }).pipe(Effect.provide(layerTest)),
+          const selection = { ...reg.modelSelection, model: "first" };
+          const prompt = yield* reg.thread.startTurn("first", { modelSelection: selection });
+          yield* TestClock.adjust("3 seconds");
+          assert.equal((yield* prompt.awaitTerminal()).status, "completed");
+          const report = (state: string) =>
+            reg.controller().emitExtNotification("_jcode/turn", {
+              sessionId: ROOT,
+              turn: { generation: "g", id: "2" },
+              state,
+            });
+          const switchModel = () =>
+            reg.controller().emitSessionUpdate({
+              sessionUpdate: "config_option_update",
+              configOptions: [model("second")],
+            });
+          yield* report("running");
+          if (when === "before output") yield* switchModel();
+          yield* emit(reg.controller(), u.chunk("Working."));
+          yield* Queue.take(reg.offered);
+          if (when === "buffered") yield* switchModel();
+          const wake = yield* reg.thread.startTurn("wake", {
+            ...reg.continuation,
+            modelSelection: { ...selection, model: "future" },
+          });
+          yield* reg.awaitMarker("follow-up started");
+          if (when === "attached") yield* switchModel();
+          yield* reg.awaitMarker("model changed");
+          assert.deepEqual(
+            reg.harness
+              .eventsOf("thread_model_selection.updated")
+              .map((event) => [event.runAttemptId, event.liveSelection, event.modelChange]),
+            [
+              ...(when === "attached" ? [[wake.attemptId, selection, undefined]] : []),
+              [wake.attemptId, { ...selection, model: "second" }, undefined],
+            ],
+          );
+          yield* report("ended");
+          yield* TestClock.adjust("3 seconds");
+          assert.equal((yield* wake.awaitTerminal()).status, "completed");
+          assert.lengthOf(
+            reg.harness.eventsOf("thread_model_selection.updated"),
+            when === "attached" ? 2 : 1,
+          );
+        }).pipe(Effect.provide(layerTest)),
     );
 
     it.effect.each([true, false])("follow-up turn with a silent step, turns listed: %s", (listed) =>
