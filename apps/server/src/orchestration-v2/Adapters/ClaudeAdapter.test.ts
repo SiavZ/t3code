@@ -4737,6 +4737,26 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         [{ from: fable.model, to: opus.model }],
       );
 
+      const wide = yield* makeClaudeHarness({ modelSelection: opus });
+      yield* wide.startTurn("Check the context window.");
+      const sonnet = "claude-sonnet-4-6";
+      yield* wide.claude.emitAndWait(restriction(opus.model, sonnet + "[1m]"));
+      yield* wide.claude.emitAndWait(restriction(sonnet + "[1m]", sonnet));
+      yield* wide.claude.emitAndWait(restriction(sonnet + "[1m]", sonnet));
+      yield* wide.finishTurn();
+      assert.deepEqual(
+        wide.harness
+          .eventsOf("thread_model_selection.updated")
+          .map(({ liveSelection }) => [
+            liveSelection?.model,
+            liveSelection?.options?.find(({ id }) => id === "contextWindow")?.value,
+          ]),
+        [
+          [sonnet, "1m"],
+          [sonnet, undefined],
+        ],
+      );
+
       // Claude Code rejects a live switch to a restricted model; a new process resumes on the pick.
       const switching = yield* makeClaudeHarness({
         query: {
