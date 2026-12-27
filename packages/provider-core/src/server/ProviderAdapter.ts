@@ -170,6 +170,8 @@ export const ProviderAdapterEvent = Schema.Union([
     liveSelection: Schema.optional(ModelSelection),
     /** A native selection command only updates the picker if its original choice is still current. */
     commandSelectionFrom: Schema.optional(ModelSelection),
+    /** An option-only command must not pin the run's temporary model or account. */
+    commandOptionId: Schema.optional(Schema.String),
     /** Applies only where the thread still holds `from`, so newer user picks win. */
     modelChange: Schema.optional(Schema.Struct({ from: Schema.String, to: Schema.String })),
     changes: Schema.Array(

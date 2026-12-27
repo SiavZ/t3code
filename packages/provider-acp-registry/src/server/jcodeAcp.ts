@@ -510,7 +510,11 @@ export function makeJcodeAcpFlavor(options: {
 
   return {
     capabilities: jcodeAcpCapabilities,
-    isSelectionCommand: (text: string) => /^\/(?:model|effort)\s+\S/.test(text),
+    selectionCommand: (text: string) => {
+      if (/^\/model\s+\S/.test(text)) return "model" as const;
+      if (/^\/effort\s+\S/.test(text)) return { optionId: "reasoning_effort" };
+      return undefined;
+    },
     isRelayPrompt: (text: string) =>
       /(?:^|\n)jcode resumed on its own \(a background task finished or a message arrived\) and continues here\. \[jcode-wake:[^\]\s]+\]\s*$/.test(
         text,

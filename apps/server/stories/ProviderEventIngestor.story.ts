@@ -582,6 +582,36 @@ describe("Regressions: Provider Event Ingestion", () => {
     },
   );
 
+  it.effect(
+    "an effort command leaves the saved account on auto while children inherit the live route",
+    () => {
+      const t1 = Thread.ref("effort-only");
+      const saved = { instanceId: codex, model: "auto" };
+      const options = [{ id: "reasoning_effort", value: "medium" }];
+      const liveSelection = { ...saved, model: "jcode-route:account-b", options };
+      return story(
+        Story.when(Thread.create(t1, { modelSelection: saved })),
+        Story.when(Thread.send(t1, "/effort medium")),
+        Story.turnStarts(t1, "/effort medium"),
+        Story.emit(
+          Provider.turnModelChanged(t1, {
+            liveSelection,
+            commandSelectionFrom: saved,
+            commandOptionId: "reasoning_effort",
+          }),
+        ),
+        Story.projection(t1, (p) => {
+          assert.deepEqual(
+            inheritedModelSelection(p.thread.modelSelection, p.runs.at(-1)),
+            liveSelection,
+          );
+          assert.deepEqual(p.thread.modelSelection, { ...saved, options });
+        }),
+        Story.emit(Provider.turnCompleted(t1)),
+      );
+    },
+  );
+
   it.effect("subagents inherit the model the running turn moved to", () => {
     const t1 = Thread.ref("turn-moves-model");
     const pick = (model: string, effort: string) => ({

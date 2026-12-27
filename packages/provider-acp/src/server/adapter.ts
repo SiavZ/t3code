@@ -613,7 +613,7 @@ export interface AcpAdapterFlavor {
    * is not inferred from the setup result.
    */
   readonly modelOptionArrivesLate?: boolean;
-  readonly isSelectionCommand?: (text: string) => boolean;
+  readonly selectionCommand?: (text: string) => "model" | { readonly optionId: string } | undefined;
   /** This prompt claims an already-running reply and still has to reach the agent. */
   readonly isRelayPrompt?: (text: string) => boolean;
   /** Reopen a session with `session/resume` when the agent offers both it and `session/load`. */
@@ -11867,7 +11867,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             !configuring &&
             turn?.message.createdBy === "user" &&
             turn.message.scheduledTaskId === undefined &&
-            flavor.isSelectionCommand?.(turn.message.text) === true;
+            flavor.selectionCommand?.(turn.message.text);
           // Jcode suppresses unchanged config notifications. Confirm a command once, on success.
           if (selectionCommand && phase !== "completed") return;
           // A discovery placeholder belongs to the picker. Delegates need the actual session route.
@@ -11963,6 +11963,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               ? { liveSelection: confirmed }
               : {}),
             ...(selectionCommand ? { commandSelectionFrom: turn.modelSelection } : {}),
+            ...(selectionCommand && selectionCommand !== "model"
+              ? { commandOptionId: selectionCommand.optionId }
+              : {}),
             changes: continuation ? [] : changes,
           });
         });
