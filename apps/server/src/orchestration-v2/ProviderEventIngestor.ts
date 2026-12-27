@@ -685,17 +685,13 @@ export const layer: Layer.Layer<
               const { thread } = records;
               const events: Array<OrchestrationV2DomainEvent> = [];
               // Subagents inherit what the turn runs on, which a newer pick on the thread may not name.
-              const current = inheritedModelSelection(
-                thread.modelSelection,
-                run,
-                input.event.driver,
-              );
+              const current = inheritedModelSelection(thread.modelSelection, run);
               const live =
                 input.event.liveSelection ?? withAgentSelectionChange(current, input.event);
               if (
                 live !== current &&
                 live.instanceId === run.providerInstanceId &&
-                !modelSelectionsEqual(live, run.liveModelSelection ?? run.modelSelection)
+                !modelSelectionsEqual(live, current)
               ) {
                 const { delegatedCompletion: _delegatedCompletion, ...runWithoutCompletion } = run;
                 events.push(

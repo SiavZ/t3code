@@ -1466,7 +1466,7 @@ it.effect("a task named only by environment inherits the parent's model, within 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a task there inherits options changed on the running turn's model", () =>
+it.effect("a task there inherits confirmed options despite a pending picker change", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const effort = (value: string) => [
@@ -1491,7 +1491,7 @@ it.effect("a task there inherits options changed on the running turn's model", (
             }),
           );
 
-      expect((yield* delegate({}, "live"))?.modelSelection.options).toEqual(effort("high"));
+      expect((yield* delegate({}, "live"))?.modelSelection.options).toEqual(effort("low"));
       // Changing effort keeps the parent's explicit Standard. An empty pick clears both.
       expect(
         (yield* delegate({ options: { reasoningEffort: "medium" } }, "named"))?.modelSelection

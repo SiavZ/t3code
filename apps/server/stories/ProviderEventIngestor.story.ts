@@ -1,6 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
-  ProviderDriverKind,
   ProviderInstanceId,
   RuntimeRequestId,
   MessageId,
@@ -593,14 +592,7 @@ describe("Regressions: Provider Event Ingestion", () => {
     const inherits = (expected: ReturnType<typeof pick>, thread = expected) =>
       Story.projection(t1, (p) => {
         const run = p.runs.at(-1);
-        assert.deepEqual(
-          inheritedModelSelection(
-            p.thread.modelSelection,
-            run,
-            ProviderDriverKind.make("claudeAgent"),
-          ),
-          expected,
-        );
+        assert.deepEqual(inheritedModelSelection(p.thread.modelSelection, run), expected);
         assert.deepEqual(p.thread.modelSelection, thread);
       });
     const setModel = (selection: ReturnType<typeof pick>) => [
