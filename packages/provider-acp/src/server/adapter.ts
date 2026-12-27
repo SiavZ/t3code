@@ -613,6 +613,8 @@ export interface AcpAdapterFlavor {
    * is not inferred from the setup result.
    */
   readonly modelOptionArrivesLate?: boolean;
+  /** Known even when the initial model omits the thought-level selector. */
+  readonly effortOptionId?: string;
   readonly selectionCommand?: (text: string) => "model" | { readonly optionId: string } | undefined;
   /** This prompt claims an already-running reply and still has to reach the agent. */
   readonly isRelayPrompt?: (text: string) => boolean;
@@ -11329,7 +11331,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         ) {
           yield* Ref.set(activeSelection, null);
           appliedCatalogModel = false;
-          lastEffortId = undefined;
+          lastEffortId = modelSelection.options?.find(({ id }) => id === flavor.effortOptionId)?.id;
           implicitEffortRequest = null;
           const requestedModel = flavor.resolveModelId?.(modelSelection) ?? modelSelection.model;
           // Invalid params is the agent refusing the value, and the runtime

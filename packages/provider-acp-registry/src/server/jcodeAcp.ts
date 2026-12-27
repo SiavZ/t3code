@@ -30,6 +30,7 @@ import * as AcpErrors from "effect-acp/errors";
 // jcode's opt-in `_jcode/*` ACP extension: docs/acp-jcode-extension.md in the jcode repo.
 
 const JCODE_EXTENSIONS = ["steer", "subagents", "background_tasks", "usage", "turns"] as const;
+const JCODE_EFFORT_ID = "reasoning_effort";
 type JcodeExtension = (typeof JCODE_EXTENSIONS)[number];
 
 export const JCODE_ACCOUNT_USAGE_METHOD = "_jcode/account_usage";
@@ -510,9 +511,10 @@ export function makeJcodeAcpFlavor(options: {
 
   return {
     capabilities: jcodeAcpCapabilities,
+    effortOptionId: JCODE_EFFORT_ID,
     selectionCommand: (text: string) => {
       if (/^\/model\s+\S/.test(text)) return "model" as const;
-      if (/^\/effort\s+\S/.test(text)) return { optionId: "reasoning_effort" };
+      if (/^\/effort\s+\S/.test(text)) return { optionId: JCODE_EFFORT_ID };
       return undefined;
     },
     isRelayPrompt: (text: string) =>
