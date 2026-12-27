@@ -3316,6 +3316,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const activeSelection = yield* Ref.make<ModelSelection | null>(null);
         let appliedCatalogModel = false;
         let lastEffortId: string | undefined;
+        let implicitEffortRequest: ModelSelection | null = null;
         const activeInteractionMode = yield* Ref.make<ProviderInteractionMode | null>(null);
         // Mode values configureSession left the agent in; a later difference is the agent's own change.
         const configuredModes = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
@@ -11327,6 +11328,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* Ref.set(activeSelection, null);
           appliedCatalogModel = false;
           lastEffortId = undefined;
+          implicitEffortRequest = null;
           const requestedModel = flavor.resolveModelId?.(modelSelection) ?? modelSelection.model;
           // Invalid params is the agent refusing the value, and the runtime
           // raises the same code when the session's model option does not offer
@@ -11852,8 +11854,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // Likewise a model the agent kept after declining the pick, so it is not proposed again.
         const reportAgentSelectionChanges = Effect.fnUntraced(function* (
           turn: ActiveAcpTurn["input"] | null,
-          configuring = false,
+          phase: "configure" | "update" | "completed" = "update",
         ) {
+          const configuring = phase === "configure";
           const selection = yield* Ref.get(activeSelection);
           if (selection === null) return;
           // A replacement catalog may no longer list the original pick. Unadvertised defaults stay agent-controlled.
@@ -11863,6 +11866,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             turn?.message.createdBy === "user" &&
             turn.message.scheduledTaskId === undefined &&
             flavor.isSelectionCommand?.(turn.message.text) === true;
+          // Jcode suppresses unchanged config notifications. Confirm a command once, on success.
+          if (selectionCommand && phase !== "completed") return;
           const modelOption =
             (appliedCatalogModel || selectionCommand) && flavor.resolveModelId === undefined
               ? findModelConfigOption(config)
@@ -11907,14 +11912,29 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
             if (effort && value !== undefined) options.push({ id: effort.id, value });
           }
-          if (changes.length === 0 && modelChange === undefined && !effortChanged) return;
+          const changed = changes.length > 0 || modelChange !== undefined || effortChanged;
+          const reportExisting =
+            (selectionCommand || configuring) &&
+            turn !== null &&
+            !modelSelectionsEqual(turn.modelSelection, selection);
+          if (!changed && !reportExisting) return;
           const confirmed = {
             ...selection,
             ...(modelChange === undefined ? {} : { model: modelChange.to }),
             ...(options === undefined ? {} : { options }),
           };
-          yield* Ref.set(activeSelection, confirmed);
-          yield* Ref.set(configuredModes, live);
+          if (changed) {
+            implicitEffortRequest =
+              configuring &&
+              effortChanged &&
+              !modelChange &&
+              changes.length === 0 &&
+              !selection.options?.some((option) => option.id === effort?.id)
+                ? selection
+                : null;
+            yield* Ref.set(activeSelection, confirmed);
+            yield* Ref.set(configuredModes, live);
+          }
           if (turn === null) {
             // Only update output from this selection. An intervening prompt owns a different one.
             yield* Ref.update(wakeBuffer, (buffer) =>
@@ -11933,7 +11953,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             runAttemptId: turn.attemptId,
             instanceId: selection.instanceId,
             ...(configuring && modelChange ? { modelChange } : {}),
-            ...(!configuring || effortChanged ? { liveSelection: confirmed } : {}),
+            ...(!configuring || effortChanged || reportExisting
+              ? { liveSelection: confirmed }
+              : {}),
             ...(selectionCommand ? { commandSelectionFrom: turn.modelSelection } : {}),
             changes: continuation ? [] : changes,
           });
@@ -12054,7 +12076,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               },
             });
           }
-          yield* reportAgentSelectionChanges(context.input);
+          yield* reportAgentSelectionChanges(
+            context.input,
+            settledStatus === "completed" ? "completed" : "update",
+          );
           const executedModel =
             flavor.executedModel === undefined
               ? undefined
@@ -13358,7 +13383,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               const configuredInteractionMode = yield* Ref.get(activeInteractionMode);
               if (
                 configuredSelection === null ||
-                !modelSelectionsEqual(configuredSelection, turnInput.modelSelection) ||
+                (!modelSelectionsEqual(configuredSelection, turnInput.modelSelection) &&
+                  !(
+                    implicitEffortRequest &&
+                    modelSelectionsEqual(implicitEffortRequest, turnInput.modelSelection)
+                  )) ||
                 configuredInteractionMode !== turnInput.runtimePolicy.interactionMode ||
                 (yield* Ref.get(configuredRuntimeMode)) !== turnInput.runtimePolicy.runtimeMode
               ) {
@@ -13613,7 +13642,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* Ref.set(lastPromptedTurn, context);
             yield* Ref.set(stoppedRunQuarantine, false);
             // A configuration reply may already have confirmed the agent kept its previous model.
-            if (!isContinuationTurn) yield* reportAgentSelectionChanges(turnInput, true);
+            if (!isContinuationTurn) yield* reportAgentSelectionChanges(turnInput, "configure");
             const runningTurn = providerTurnPayload(context, "running", null);
             yield* emitProviderEvent({
               type: "provider_turn.updated",

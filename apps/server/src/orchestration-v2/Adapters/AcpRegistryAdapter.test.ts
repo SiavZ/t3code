@@ -738,6 +738,7 @@ describe("AcpRegistryAdapter", () => {
           const { controller } = yield* openPicks({
             agentId: "github-copilot-cli",
             storedModel: "claude-sonnet-5.5",
+            turnModels: ["claude-sonnet-5.5", "claude-sonnet-5.5"],
             liveConfiguration: {
               models: [],
               currentModelId: null,
@@ -2296,6 +2297,30 @@ describe("AcpRegistryAdapter", () => {
             assert.equal((yield* next.awaitTerminal()).status, "completed");
             assert.isEmpty(reg.controller().configWrites());
           }
+        }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect(
+      "keeps an explicit effort equal to the implicit default without a config update",
+      () =>
+        Effect.gen(function* () {
+          const reg = yield* openJcode({
+            configOptions: [
+              selectOpt("reasoning_effort", "thought_level", "medium", ["medium", "high"]),
+            ],
+            onPrompt: () => Effect.succeed(END_TURN),
+          });
+          const turn = yield* reg.thread.startTurn("/effort medium");
+          yield* TestClock.adjust("3 seconds");
+          assert.equal((yield* turn.awaitTerminal()).status, "completed");
+          const commands = reg.harness
+            .eventsOf("thread_model_selection.updated")
+            .filter((event) => event.commandSelectionFrom);
+          assert.lengthOf(commands, 1);
+          assert.deepEqual(commands[0]?.commandSelectionFrom, reg.modelSelection);
+          assert.deepEqual(commands[0]?.liveSelection?.options, [
+            { id: "reasoning_effort", value: "medium" },
+          ]);
         }).pipe(Effect.provide(layerTest)),
     );
 
