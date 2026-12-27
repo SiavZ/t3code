@@ -4477,7 +4477,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       assert.deepEqual(
         hFallback.harness
           .eventsOf("thread_model_selection.updated")
-          .map((e) => [e.runAttemptId, e.liveSelection ?? e.modelChange]),
+          .map((e) => [e.runAttemptId, e.modelChange ?? e.liveSelection]),
         [
           [fallen.attemptId, lowOpus],
           [fallen.attemptId, { from: "claude-opus-5-5", to: "claude-opus-4-8" }],
@@ -4690,6 +4690,10 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
           .map((e) => [e.runAttemptId, e.modelChange]),
         [[refused.attemptId, { from: "claude-opus-5-5", to: "claude-opus-4-8" }]],
       );
+      // The CLI keeps Opus 5.5's implicit medium effort. A new 4.8 turn defaults to high.
+      const live = h.harness.eventsOf("thread_model_selection.updated")[0]?.liveSelection;
+      assert.equal(live?.model, "claude-opus-4-8");
+      assert.deepInclude(live?.options ?? [], { id: "effort", value: "medium" });
 
       yield* h.startTurn("Continue.", { modelSelection: { ...opus, model: "claude-opus-4-8" } });
       assert.equal(h.claude.processCount(), 1);

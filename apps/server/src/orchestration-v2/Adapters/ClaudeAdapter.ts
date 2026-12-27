@@ -13424,6 +13424,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   threadId: context.input.threadId,
                   instanceId: selection.instanceId,
                   runAttemptId: context.input.attemptId,
+                  liveSelection: liveQuery.selection.modelSelection,
                   modelChange: { from, to },
                   changes: [],
                 });

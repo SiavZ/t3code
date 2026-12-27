@@ -449,7 +449,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     }) => Effect.Effect<void>;
     readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
     readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
-    readonly backgroundTasksEndWithProcess?: boolean;
+    readonly backgroundTasksEndWithProcess?: () => boolean;
     readonly canResumeAfterRestart?: boolean;
     readonly runtimeIdleTimeoutMs?: number;
     readonly hangSessionScopeClose?: boolean;
@@ -574,9 +574,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
                     : Queue.offer(options.eventStreamsEnded, input.providerSessionId),
                 ),
               ),
-          ...(options.backgroundTasksEndWithProcess === false
-            ? {}
-            : { backgroundTasksEndWithProcess: true as const }),
+          get backgroundTasksEndWithProcess() {
+            return (options.backgroundTasksEndWithProcess?.() === false ? undefined : true) as true;
+          },
           ...(options.canResumeAfterRestart === undefined
             ? {}
             : { canResumeAfterRestart: options.canResumeAfterRestart }),
@@ -697,7 +697,7 @@ function layerTest(input: {
   };
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
   readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
-  readonly backgroundTasksEndWithProcess?: boolean;
+  readonly backgroundTasksEndWithProcess?: () => boolean;
   readonly canResumeAfterRestart?: boolean;
   readonly runtimeIdleTimeoutMs?: number;
   readonly hangSessionScopeClose?: boolean;
@@ -2797,7 +2797,7 @@ it.effect(
             capabilities: ExclusiveCapabilities,
             idleTimeoutMs: 60_000,
             maxIdlePinMs: 2 * 60_000,
-            backgroundTasksEndWithProcess: false,
+            backgroundTasksEndWithProcess: () => false,
             eventStreamsEnded,
             portDiscoveryLayer,
           }),
@@ -2813,6 +2813,7 @@ it.effect("ProviderSessionManagerV2 refreshes a pinned idle session on command_o
     const probes = yield* Queue.unbounded<boolean>();
     const appended = yield* Queue.unbounded<string>();
     const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
+    let parked = true;
     const hasPendingBackgroundWork = Queue.offer(probes, true).pipe(Effect.as(true));
     const commandOutputLayer = Layer.succeed(CommandOutputHub.CommandOutputHub, {
       append: ({ chunk }) => Queue.offer(appended, chunk).pipe(Effect.asVoid),
@@ -2863,6 +2864,13 @@ it.effect("ProviderSessionManagerV2 refreshes a pinned idle session on command_o
         ),
       );
 
+      // Jcode can resume after a quota wait longer than the cap, before the first output arrives.
+      for (let minute = 0; minute < 5; minute++) assert.equal(yield* nextIdleCheck, "probed");
+      parked = false;
+      assert.equal(yield* nextIdleCheck, "probed");
+      assert.isTrue(yield* manager.isLive(providerSessionId));
+      assert.equal(yield* emitDelta("resumed\n"), "resumed\n");
+
       // Delta output refreshes a pinned idle session so active background shells stay live past maxIdlePinMs.
       for (const chunk of ["step 1\n", "step 2\n", "step 3\n"]) {
         assert.equal(yield* nextIdleCheck, "probed");
@@ -2883,7 +2891,7 @@ it.effect("ProviderSessionManagerV2 refreshes a pinned idle session on command_o
           capabilities: ExclusiveCapabilities,
           idleTimeoutMs: 60_000,
           maxIdlePinMs: 2 * 60_000,
-          backgroundTasksEndWithProcess: false,
+          backgroundTasksEndWithProcess: () => parked,
           hasPendingBackgroundWork,
           eventStreamsEnded,
           commandOutputLayer,

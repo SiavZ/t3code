@@ -2066,7 +2066,11 @@ export const layerWithOptions = (
                   return [false, latest] as const;
                 }
                 const updated = new Map(latest);
-                updated.set(key, { ...latestEntry, pinnedSinceMs });
+                // A parked Jcode turn can outlast the cap. Start its idle budget after it resumes.
+                updated.set(key, {
+                  ...latestEntry,
+                  pinnedSinceMs: runtimeProcessBound ? null : pinnedSinceMs,
+                });
                 return [true, updated] as const;
               });
               if (!shouldContinuePin) {
