@@ -3621,7 +3621,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           readonly threadId: ThreadId;
           readonly providerThreadId: ProviderThreadId;
         } | null>(null);
-        const wakeBuffer = yield* Ref.make<Array<EffectAcpSchema.SessionNotification>>([]);
+        const wakeBuffer = yield* Ref.make<
+          Array<{
+            notification: EffectAcpSchema.SessionNotification;
+            selection: ModelSelection | null;
+          }>
+        >([]);
+        const bufferWake = (notification: EffectAcpSchema.SessionNotification) =>
+          Ref.update(wakeBuffer, (current) => [
+            ...current,
+            { notification, selection: Ref.getUnsafe(activeSelection) },
+          ]);
         const noWakeReports = {
           reports: new Map<string, BackgroundWorkReport>(),
           offered: new Set<string>(),
@@ -8102,7 +8112,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             postSettleContinuationEnabled &&
             (yield* Ref.get(activeSessionId)) === sessionId &&
             (yield* Ref.get(runningBackgroundTaskIds)).size === 0 &&
-            (yield* Ref.get(wakeBuffer)).some((notification) =>
+            (yield* Ref.get(wakeBuffer)).some(({ notification }) =>
               acpPostSettleContinuationOfferEvidence(notification, flavor),
             )
           ) {
@@ -8309,7 +8319,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             !isInTurnHandledAgentChatter &&
             acpPostSettleWakeShouldBuffer(notification, backgroundWorkRunning)
           ) {
-            yield* Ref.update(wakeBuffer, (current) => [...current, notification]);
+            yield* bufferWake(notification);
             buffered = true;
           }
           if (!acpPostSettleContinuationOfferEvidence(notification, flavor, agentTurnOpen)) {
@@ -8665,7 +8675,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 update.sessionUpdate === "usage_update" &&
                 (yield* Ref.get(wakeBuffer)).length > 0
               ) {
-                yield* Ref.update(wakeBuffer, (current) => [...current, notification]);
+                yield* bufferWake(notification);
               }
             } else if (context.nativeThreadId === notification.sessionId) {
               if (update.sessionUpdate === "usage_update") {
@@ -8764,7 +8774,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 update.sessionUpdate === "user_message_chunk" ||
                 (update.sessionUpdate === "state_update" && update.state === "running"))
             ) {
-              yield* Ref.update(wakeBuffer, (current) => [...current, notification]);
+              yield* bufferWake(notification);
               yield* offerContinuationRun(notification.sessionId);
               return;
             }
@@ -8979,7 +8989,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             flavor.isProviderWakeNotification?.(notification) === true
           ) {
             if (hasDeferredBackgroundWork(context)) {
-              yield* Ref.update(wakeBuffer, (current) => [...current, notification]);
+              yield* bufferWake(notification);
               return;
             }
             yield* finalizeTurn(context, context.promptSettledStatus ?? "completed");
@@ -12121,7 +12131,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             settledStatus === "completed" &&
             !directStopQuarantine &&
             (yield* Ref.get(runningBackgroundTaskIds)).size === 0 &&
-            (yield* Ref.get(wakeBuffer)).some((notification) =>
+            (yield* Ref.get(wakeBuffer)).some(({ notification }) =>
               acpPostSettleContinuationOfferEvidence(notification, flavor),
             )
           ) {
@@ -13338,7 +13348,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 providerThreadId: turnInput.providerThread.id,
               });
             }
-            if (!isContinuationTurn) yield* validateModelSelection(turnInput.modelSelection);
+            if (isContinuationTurn) {
+              // A prompt may have switched models since this reply was buffered. Leave that switch in place.
+              const buffered = (yield* Ref.get(wakeBuffer)).find(
+                ({ notification }) => notification.sessionId === requestedSessionId,
+              );
+              if (buffered?.selection)
+                turnInput = { ...turnInput, modelSelection: buffered.selection };
+            } else {
+              yield* validateModelSelection(turnInput.modelSelection);
+            }
             yield* Ref.set(lastTurnRoute, {
               threadId: turnInput.threadId,
               providerThreadId: turnInput.providerThread.id,
@@ -13625,13 +13644,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 reports: new Map([...reports].filter(([key]) => !offered.has(key))),
                 offered: noWakeReports.offered,
               }));
-              const takeWakeBuffer = Ref.modify(wakeBuffer, (current) => {
-                const next: Array<EffectAcpSchema.SessionNotification> = [];
-                return [
-                  current.filter((notification) => notification.sessionId === requestedSessionId),
-                  next,
-                ] as const;
-              });
+              const takeWakeBuffer = Ref.getAndSet(wakeBuffer, []).pipe(
+                Effect.map((current) =>
+                  current.flatMap(({ notification }) =>
+                    notification.sessionId === requestedSessionId ? [notification] : [],
+                  ),
+                ),
+              );
               if (followsAgentWorkState) {
                 yield* runtimeCallbackPermit.withPermit(
                   Effect.gen(function* () {
@@ -14233,8 +14252,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 },
               }),
           hasPendingBackgroundWork: sessionHasPendingBackgroundWork,
-          isReportedTurnRunning: Ref.get(activeSessionId).pipe(
-            Effect.map((id) => isAgentTurnOpen(id) && agentTurn?.state === "running"),
+          reportedTurnState: Ref.get(activeSessionId).pipe(
+            Effect.map((id) =>
+              agentTurn?.sessionId === id && agentTurn.state !== "ended" ? agentTurn.state : null,
+            ),
           ),
           // Closing the session cancels a parked agent turn, and its wait can outlast the idle pin
           // cap. The cast is for exactOptionalPropertyTypes: unset reads as undefined.

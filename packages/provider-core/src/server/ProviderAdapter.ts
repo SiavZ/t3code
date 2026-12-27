@@ -887,8 +887,8 @@ export interface ProviderAdapterSessionRuntime {
     accept?: (event: ProviderAdapterEvent) => boolean,
   ) => Effect.Effect<ProviderAdapterEventSubscription>;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
-  /** Whether the agent reports a turn as running now, for agents that report their own turns. */
-  readonly isReportedTurnRunning?: Effect.Effect<boolean>;
+  /** A provider-owned turn can outlive a failed prompt while waiting for quota. */
+  readonly reportedTurnState?: Effect.Effect<"running" | "waiting" | null>;
   /** Root-subscription probe; replacement checks opt in to subagents owned by the live process. */
   readonly hasPendingBackgroundWorkForThread?: (
     providerThread: OrchestrationV2ProviderThread,

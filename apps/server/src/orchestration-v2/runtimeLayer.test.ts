@@ -5897,17 +5897,37 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           threadId,
         });
       }
-      const before = yield* orchestrator.getThreadProjection(threadId);
       let reportedTurnRunning = scenario === "agent-running";
       if (scenario === "agent-running" || scenario === "agent-waiting") {
         const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const get = vi.spyOn(sessions, "get").mockReturnValue(
           Effect.succeedSome({
-            isReportedTurnRunning: Effect.sync(() => reportedTurnRunning),
+            reportedTurnState: Effect.sync(() =>
+              reportedTurnRunning ? "running" : scenario === "agent-waiting" ? "waiting" : null,
+            ),
           } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime),
         );
         yield* Effect.addFinalizer(() => Effect.sync(() => get.mockRestore()));
       }
+      if (scenario === "agent-waiting") {
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("recovery:scheduled"),
+          threadId,
+          messageId: MessageId.make("recovery:scheduled"),
+          scheduledTaskId: ScheduledTaskId.make("recovery:scheduled"),
+          text: "Scheduled check",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)?.status,
+          "queued",
+        );
+      }
+      const before = yield* orchestrator.getThreadProjection(threadId);
       if (scenario === "agent-running") {
         // The recovery worker rebuilds the command on every tick.
         const tick = Effect.gen(function* () {
