@@ -4485,6 +4485,34 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         ],
       );
 
+      // The response can already be complete when another prompt changes the process model.
+      for (const fallback of [false, true]) {
+        const buffered = yield* makeClaudeHarness({ modelSelection: opus });
+        yield* buffered.startTurn("Kick off.");
+        yield* buffered.claude.emitAll([wakeTaskStarted, turnOneResult]);
+        yield* buffered.awaitTerminal(1);
+        yield* buffered.claude.emitAll([wakeNotification, wakeTurnInit]);
+        if (fallback) yield* buffered.claude.emitAndWait(sessionFallback());
+        yield* buffered.claude.emitAndWait(wakeResult);
+        yield* buffered.awaitContinuation(1);
+        yield* buffered.startTurn("Another question", { modelSelection: sonnet });
+        yield* buffered.finishTurn("Answered.");
+        const writes = [...buffered.claude.selectionWrites()];
+        const replay = yield* buffered.startWakeTurn("Background task completed.", {
+          modelSelection: sonnet,
+        });
+        assert.equal((yield* buffered.awaitTerminal(3)).status, "completed");
+        const reports = buffered.harness
+          .eventsOf("thread_model_selection.updated")
+          .filter((e) => e.runAttemptId === replay.attemptId);
+        assert.deepEqual(
+          reports.map((e) => e.liveSelection?.model),
+          [fallback ? "claude-opus-4-8" : opus.model],
+        );
+        assert.deepEqual(buffered.claude.selectionWrites(), writes);
+        assert.lengthOf(buffered.claude.offers(), 2);
+      }
+
       // A wake's run reports what the process ran it on, not the pick it was started with.
       const sonnetWrites = (effortLevel: string, model = "claude-sonnet-4-6") => [
         { model },
@@ -4524,6 +4552,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         yield* h.awaitContinuation(1);
         const wake = yield* h.startWakeTurn("Background task completed.", { modelSelection: pick });
         // Reported while the wake still runs: the server drops reports for a finished run.
+        yield* h.harness.awaitEventOf("thread_model_selection.updated");
         assert.lengthOf(h.harness.terminals(), 1);
         assert.deepEqual(
           h.harness
