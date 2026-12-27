@@ -156,7 +156,7 @@ export const ProviderAdapterEvent = Schema.Union([
     retainedNativeTurnIds: Schema.optional(Schema.Array(Schema.String)),
   }),
   /**
-   * The running turn's model or options changed: a steer's selection applied live, or the agent
+   * The running turn's model or options changed: a user's selection applied live, or the agent
    * changed them itself (a refusal fallback, or leaving plan mode).
    */
   Schema.Struct({
@@ -166,7 +166,7 @@ export const ProviderAdapterEvent = Schema.Union([
     instanceId: ProviderInstanceId,
     /** The attempt whose turn changed; the one receiving the event when omitted. */
     runAttemptId: Schema.optional(RunAttemptId),
-    /** A steer's selection the turn now runs on. The thread took it at dispatch, so only the run follows. */
+    /** A user's selection the turn now runs on. The thread took it at dispatch, so only the run follows. */
     liveSelection: Schema.optional(ModelSelection),
     /** Applies only where the thread still holds `from`, so newer user picks win. */
     modelChange: Schema.optional(Schema.Struct({ from: Schema.String, to: Schema.String })),

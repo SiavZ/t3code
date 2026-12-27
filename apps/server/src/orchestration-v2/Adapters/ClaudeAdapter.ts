@@ -15391,6 +15391,26 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           selection: CompiledClaudeModelSelection,
         ) => selectionApplyLock.withPermits(1)(applySelectionLiveUnlocked(live, selection));
 
+        // Reported only once applied, so subagents inherit it even after a newer pick on the thread.
+        const applySelectionToTurn = Effect.fnUntraced(function* (
+          live: ClaudeLiveQueryContext,
+          selection: CompiledClaudeModelSelection,
+          liveSelection: ModelSelection | undefined,
+        ) {
+          const turn = yield* Ref.get(activeTurn);
+          yield* applySelectionLive(live, selection);
+          if (turn === null) return;
+          yield* emitProviderEvent({
+            type: "thread_model_selection.updated",
+            driver: CLAUDE_PROVIDER,
+            threadId: turn.input.threadId,
+            instanceId: turn.input.modelSelection.instanceId,
+            runAttemptId: turn.input.attemptId,
+            liveSelection,
+            changes: [],
+          });
+        });
+
         // Runs while a wake may be in flight; a failed or unanswered apply must not cost it.
         // The cleared identity makes the next turn retry.
         const applySelectionBeforeWake = (
@@ -16832,17 +16852,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               }
             };
             if (liveSteerSelection !== undefined) {
-              yield* applySelectionLive(existing, liveSteerSelection);
-              // Reported before the steer is offered: the turn is on it even if the offer fails.
-              yield* emitProviderEvent({
-                type: "thread_model_selection.updated",
-                driver: CLAUDE_PROVIDER,
-                threadId: turnInput.threadId,
-                instanceId: currentTurn.input.modelSelection.instanceId,
-                runAttemptId: currentTurn.input.attemptId,
-                liveSelection: turnInput.modelSelection,
-                changes: [],
-              });
+              // Before the steer is offered: the turn is on it even if the offer fails.
+              yield* applySelectionToTurn(existing, liveSteerSelection, turnInput.modelSelection);
             }
             // The turn can end while the message is prepared or the selection changes.
             // A steer offered then would start a new turn the orchestrator never
@@ -17797,7 +17808,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               return;
             }
             // A failed update clears the live identity, so the next turn applies the selection again.
-            yield* applySelectionLive(live, selection).pipe(
+            yield* applySelectionToTurn(live, selection, modelSelection).pipe(
               Effect.catch((cause) =>
                 Effect.logWarning("orchestration-v2.claude-live-selection-failed", { cause }),
               ),

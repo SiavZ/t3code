@@ -1610,10 +1610,12 @@ describe("AcpAdapter", () => {
         },
       });
       yield* acp.thread.turn("first", { modelSelection: { instanceId, model: "agent" } });
-      yield* acp.thread.turn("second", { modelSelection: { instanceId, model: "beta" } });
+      const { turn } = yield* acp.thread.turn("second", {
+        modelSelection: { instanceId, model: "beta" },
+      });
       assert.deepStrictEqual(
-        acp.eventsOf("thread_model_selection.updated").map((e) => e.modelChange),
-        [{ from: "beta", to: "agent" }],
+        acp.eventsOf("thread_model_selection.updated").map((e) => [e.runAttemptId, e.modelChange]),
+        [[turn.attemptId, { from: "beta", to: "agent" }]],
       );
     }).pipe(Effect.provide(layerTest)),
   );

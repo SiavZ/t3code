@@ -602,9 +602,11 @@ describe("Regressions: Provider Event Ingestion", () => {
     ];
     const started = pick("model-started", "low");
     const fallback = pick("model-fallback", "low");
+    const raised = pick("model-fallback", "high");
     const next = pick("model-next", "high");
     const steered = pick("model-steered", "medium");
-    const restarted = pick("model-restarted", "high");
+    const restarted = pick("model-steered", "high");
+    const refused = { modelChange: { from: steered.model, to: fallback.model } };
     return story(
       Story.when(Thread.create(t1, { modelSelection: started })),
       Story.when(Thread.send(t1, "delegate later")),
@@ -615,19 +617,22 @@ describe("Regressions: Provider Event Ingestion", () => {
         }),
       ),
       inherits(fallback),
+      setModel(raised),
+      Story.emit(Provider.turnModelChanged(t1, { liveSelection: raised })),
       // Picking the next turn's model does not move this one.
       setModel(next),
-      inherits(fallback, next),
+      inherits(raised, next),
       Story.emit(Provider.turnModelChanged(t1, { liveSelection: steered })),
       inherits(steered, next),
       // The replacement attempt runs on its own selection, whatever the old one still reports.
       Story.when(Thread.restart(t1, "start over", { modelSelection: restarted })),
+      Story.emit(Provider.noWait(Provider.turnModelChanged(t1, refused))),
+      inherits(restarted),
       Story.turnInterrupts(t1),
       Story.turnStarts(t1, "start over", { model: restarted.model }),
-      inherits(restarted),
-      Story.emit(
-        Provider.noWait(
-          Provider.fromPreviousTurn(Provider.turnModelChanged(t1, { liveSelection: steered })),
+      [{ liveSelection: steered }, refused].map((change) =>
+        Story.emit(
+          Provider.noWait(Provider.fromPreviousTurn(Provider.turnModelChanged(t1, change))),
         ),
       ),
       inherits(restarted),
