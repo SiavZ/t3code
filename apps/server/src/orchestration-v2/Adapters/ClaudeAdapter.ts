@@ -2543,6 +2543,7 @@ function claudeLiveSelectionFlagSettings(
 /** What a process runs on: `modelSelection` holds only what Claude Code accepted. */
 interface ClaudeLiveSelection extends CompiledClaudeModelSelection {
   readonly modelSelection: ModelSelection;
+  readonly fallbackFrom?: string;
 }
 
 const compileClaudeLiveSelection = (
@@ -12841,6 +12842,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     ),
                     yield* routedCatalogFor(liveQuery),
                   ),
+                  fallbackFrom: liveQuery.selection.fallbackFrom ?? selection.model,
                   queryIdentity: "",
                 };
                 // A pick of the model Claude Code just left would undo the switch.
@@ -12861,16 +12863,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   return;
                 }
                 autoCompactThresholdReads.delete(context);
-                yield* emitProviderEvent({
-                  type: "thread_model_selection.updated",
-                  driver: CLAUDE_PROVIDER,
-                  threadId: context.input.threadId,
-                  instanceId: selection.instanceId,
-                  runAttemptId: context.input.attemptId,
-                  liveSelection: liveQuery.selection.modelSelection,
-                  ...(from !== to ? { modelChange: { from, to } } : {}),
-                  changes: [],
-                });
+                yield* reportLiveSelection(context.input, liveQuery.selection.modelSelection, from);
               }
             }
           }
@@ -15499,6 +15492,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const reportLiveSelection = (
           { threadId, attemptId, modelSelection }: ProviderAdapter.ProviderAdapterTurnInput,
           liveSelection: ModelSelection,
+          fallbackFrom?: string,
         ) =>
           emitProviderEvent({
             type: "thread_model_selection.updated",
@@ -15507,6 +15501,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             instanceId: modelSelection.instanceId,
             runAttemptId: attemptId,
             liveSelection,
+            ...(fallbackFrom && fallbackFrom !== liveSelection.model
+              ? { modelChange: { from: fallbackFrom, to: liveSelection.model } }
+              : {}),
             changes: [],
           });
 
@@ -15616,7 +15613,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               yield* routedCatalogFor(existing),
             );
             yield* awaitSelectionApply;
-            if (existing.selection.queryIdentity !== continuationSelection.queryIdentity) {
+            if (
+              existing.selection.queryIdentity !== continuationSelection.queryIdentity &&
+              existing.selection.fallbackFrom !== turnInput.modelSelection.model
+            ) {
               // The wake is already in flight. The pick waits for it to settle.
               if (
                 canApplyClaudeSelectionLive(existing.selection, continuationSelection) &&
@@ -16596,7 +16596,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   isClaudeProviderContinuationTurn(turnInput) &&
                   !modelSelectionsEqual(turnInput.modelSelection, selection)
                 ) {
-                  yield* reportLiveSelection(turnInput, selection);
+                  const live = querySession.selection;
+                  yield* reportLiveSelection(
+                    turnInput,
+                    selection,
+                    selection === live.modelSelection &&
+                      live.fallbackFrom === turnInput.modelSelection.model
+                      ? live.fallbackFrom
+                      : undefined,
+                  );
                 }
                 yield* Ref.update(requestedContinuations, (current) => {
                   const updated = new Map(current);
