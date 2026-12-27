@@ -9,6 +9,7 @@ import {
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
   type RuntimeMode,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import { ACP_SESSION_MODE_OPTION_ID } from "@t3tools/provider-acp/server/sessionConfig";
 import { SLASH_COMMAND_PATTERN } from "@t3tools/shared/model";
@@ -27,6 +28,12 @@ export function runtimeModeRank(mode: RuntimeMode): number {
       return 3;
   }
 }
+
+export const advertisedModel = (provider: ServerProvider, model: string) =>
+  provider.models.find((candidate) => candidate.slug === model) ??
+  provider.models.find((candidate) =>
+    candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
+  );
 
 /** The picker may already name the next turn's options, even on the same model. */
 export function inheritedModelSelection(
