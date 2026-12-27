@@ -252,6 +252,7 @@ import {
   type ClaudeModelCatalog,
   getClaudeCatalogModelCapabilities,
   resolveClaudeCatalogEffort,
+  resolveClaudeCatalogModel,
   resolveClaudeModelSlug,
   resolveClaudeReportedModelSlug,
   scopeClaudeModelCatalog,
@@ -13393,17 +13394,34 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       }),
                     });
             if (switched !== undefined) {
+              const wide = /\[1m\]$/i;
               const slug = (id: string) =>
-                resolveClaudeReportedModelSlug(modelCatalog, id.trim().replace(/\[1m\]$/i, ""));
+                resolveClaudeReportedModelSlug(modelCatalog, id.trim().replace(wide, ""));
               const from = slug(switched.from);
               const to = slug(switched.to);
               const selection = context.input.modelSelection;
-              if (from && to && from !== to && from === slug(liveQuery.selection.apiModelId)) {
+              const useWideWindow =
+                wide.test(switched.to.trim()) &&
+                resolveClaudeCatalogModel(modelCatalog, to)?.runtime.modelSuffixes?.contextWindow?.[
+                  "1m"
+                ] === "[1m]";
+              const windowChanged = wide.test(liveQuery.selection.apiModelId) !== useWideWindow;
+              if (
+                from &&
+                to &&
+                (from !== to || windowChanged) &&
+                from === slug(liveQuery.selection.apiModelId)
+              ) {
+                // The window belongs to the reported model ID, not to the previous model's flags.
+                const options = (liveQuery.selection.modelSelection.options ?? []).filter(
+                  ({ id }) => id !== "contextWindow",
+                );
+                if (useWideWindow) options.push({ id: "contextWindow", value: "1m" });
                 // The CLI switched but kept its effort and settings: the next turn applies the thread's.
                 liveQuery.selection = {
                   ...compileClaudeLiveSelection(
                     claudeSelectionWithLiveFlags(
-                      { ...liveQuery.selection.modelSelection, model: to },
+                      { instanceId: selection.instanceId, model: to, options },
                       liveQuery.selection,
                       modelCatalog,
                     ),
@@ -13425,7 +13443,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   instanceId: selection.instanceId,
                   runAttemptId: context.input.attemptId,
                   liveSelection: liveQuery.selection.modelSelection,
-                  modelChange: { from, to },
+                  ...(from !== to ? { modelChange: { from, to } } : {}),
                   changes: [],
                 });
               }
