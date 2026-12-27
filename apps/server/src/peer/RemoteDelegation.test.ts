@@ -930,6 +930,7 @@ const makeLaptop = (
                 models: [
                   {
                     slug: "ultracode-model",
+                    aliases: ["opus"],
                     name: "Ultracode model",
                     isCustom: false,
                     capabilities: {
@@ -1513,6 +1514,28 @@ it.effect.each([
         ]);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("only an equivalent remote model alias keeps the parent's options", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const options = [{ id: "effort", value: "low" }];
+      const { thread, a } = yield* setupDelegation({
+        parentModelSelection: { instanceId, model: "ultracode-model", options },
+      });
+      for (const model of ["opus", "another-model"]) {
+        const result = yield* a.call("delegate_task", {
+          task: "Run the suite on the box.",
+          target: { environmentId: box.environmentId, model },
+          clientRequestId: model,
+        });
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        const actual = (yield* Ref.get(thread.launchedWith))?.modelSelection;
+        expect(actual?.model).toBe(model);
+        expect(actual?.options ?? []).toEqual(model === "opus" ? options : []);
+      }
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a task there inherits confirmed options despite a pending picker change", () =>

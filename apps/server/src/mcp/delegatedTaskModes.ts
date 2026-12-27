@@ -35,6 +35,13 @@ export const advertisedModel = (provider: ServerProvider, model: string) =>
     candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
   );
 
+export function sameProviderModel(provider: ServerProvider | undefined, a: string, b: string) {
+  if (a === b) return true;
+  if (!provider) return false;
+  const slug = advertisedModel(provider, a)?.slug;
+  return slug !== undefined && slug === advertisedModel(provider, b)?.slug;
+}
+
 /** The picker may already name the next turn's options, even on the same model. */
 export function inheritedModelSelection(
   thread: ModelSelection,
