@@ -3318,7 +3318,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* resetPublishedCatalogKey;
         });
         const activeSelection = yield* Ref.make<ModelSelection | null>(null);
-        let appliedCatalogModel = false;
+        let modelRefusal: { from: string; to: string } | undefined;
         let lastEffortId: string | undefined;
         let implicitEffortRequest: ModelSelection | null = null;
         const activeInteractionMode = yield* Ref.make<ProviderInteractionMode | null>(null);
@@ -11330,7 +11330,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           unsetOptionDefaults: NonNullable<ModelSelection["options"]> = [],
         ) {
           yield* Ref.set(activeSelection, null);
-          appliedCatalogModel = false;
+          modelRefusal = undefined;
           lastEffortId = modelSelection.options?.find(({ id }) => id === flavor.effortOptionId)?.id;
           implicitEffortRequest = null;
           const requestedModel = flavor.resolveModelId?.(modelSelection) ?? modelSelection.model;
@@ -11372,11 +11372,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               ) {
                 return false;
               }
-              yield* runtime
+              const reply = yield* runtime
                 .setConfigOption(modelOption.id, requestedModel, {
                   resendCurrentValue: flavor.alwaysSetModel === true,
                 })
                 .pipe(Effect.mapError(rejectedModel));
+              // Only the model write can refuse a pick. An effort reply can report a temporary route.
+              const kept = findModelConfigOption(reply.configOptions)?.currentValue;
+              if (kept && kept !== requestedModel)
+                modelRefusal = { from: requestedModel, to: kept };
             } else if (
               modelState != null &&
               (isCustomModel ||
@@ -11389,7 +11393,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               return false;
             }
             yield* recordAppliedModel(requestedModel);
-            appliedCatalogModel = true;
             return true;
           });
           let modelPending = false;
@@ -11876,9 +11879,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const currentModel =
             flavor.resolveModelId === undefined && flavor.applyModelSelection === undefined
               ? (findModelConfigOption(config)?.currentValue ??
-                (configuring &&
-                !appliedCatalogModel &&
-                (selection.model === "default" || selection.model === "auto")
+                (configuring && (selection.model === "default" || selection.model === "auto")
                   ? (yield* Ref.get(activeSessionSetup))?.sessionSetupResult.models?.currentModelId
                   : undefined))
               : undefined;
@@ -11886,6 +11887,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             currentModel && currentModel !== selection.model
               ? { from: selection.model, to: currentModel }
               : undefined;
+          const refusedPick =
+            configuring &&
+            modelRefusal !== undefined &&
+            modelChange?.from === modelRefusal.from &&
+            modelChange.to === modelRefusal.to;
+          if (configuring) modelRefusal = undefined;
           const configured = yield* Ref.get(configuredModes);
           const live = yield* readModes;
           const changes: Array<{ id: string; from: string; to: string }> = [];
@@ -11960,8 +11967,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             threadId: turn.threadId,
             runAttemptId: turn.attemptId,
             instanceId: selection.instanceId,
-            ...(configuring && appliedCatalogModel && modelChange ? { modelChange } : {}),
-            ...(!configuring || !appliedCatalogModel || effortChanged || reportExisting
+            ...(refusedPick ? { modelChange } : {}),
+            ...(!refusedPick || effortChanged || reportExisting
               ? { liveSelection: confirmed }
               : {}),
             ...(selectionCommand ? { commandSelectionFrom: turn.modelSelection } : {}),

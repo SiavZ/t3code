@@ -2230,6 +2230,39 @@ describe("AcpRegistryAdapter", () => {
         }).pipe(Effect.provide(layerTest)),
     );
 
+    it.effect.each(["a", "b"])(
+      "reports a route changed by the effort reply only on the run, starting on %s",
+      (initial) =>
+        Effect.gen(function* () {
+          const config = (model: string, effort: string) => [
+            selectOpt("model", "model", model, ["a", "b"]),
+            selectOpt("reasoning_effort", "thought_level", effort, ["medium", "high"]),
+          ];
+          const reg = yield* openJcode({
+            configOptions: config(initial, "medium"),
+            onSetConfigOption: (id) =>
+              Effect.succeed({
+                configOptions: id === "model" ? config("a", "medium") : config("b", "high"),
+              }),
+            onPrompt: () => Effect.succeed(END_TURN),
+          });
+          const pick = {
+            ...reg.modelSelection,
+            model: "a",
+            options: [{ id: "reasoning_effort", value: "high" }],
+          };
+          const turn = yield* reg.thread.startTurn("delegate", { modelSelection: pick });
+          yield* TestClock.adjust("3 seconds");
+          assert.equal((yield* turn.awaitTerminal()).status, "completed");
+          assert.deepEqual(
+            reg.harness
+              .eventsOf("thread_model_selection.updated")
+              .map((e) => [e.liveSelection, e.modelChange]),
+            [[{ ...pick, model: "b" }, undefined]],
+          );
+        }).pipe(Effect.provide(layerTest)),
+    );
+
     it.effect.each(["config", "models"])(
       "inherits the live route behind an unadvertised default from %s without pinning it",
       (source) =>
