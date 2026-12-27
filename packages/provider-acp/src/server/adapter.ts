@@ -14462,8 +14462,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     (error) => steering.declined?.(error) === true,
                     () =>
                       Effect.gen(function* () {
-                        // A notice from T3 or another agent must not cost the parked work.
-                        if (turnInput.message.createdBy === "user") {
+                        // Scheduled tasks can also be user-authored, but must leave the retry intact.
+                        if (
+                          turnInput.message.createdBy === "user" &&
+                          turnInput.message.scheduledTaskId === undefined
+                        ) {
                           context.userMessageWaits = true;
                           yield* rearmDeferredFinalize(context);
                         }
