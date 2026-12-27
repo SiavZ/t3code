@@ -10103,6 +10103,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 notification.update.sessionUpdate === "current_mode_update"
               ) {
                 yield* publishSessionConfiguration(runtime);
+                const context = yield* Ref.get(activeTurn);
+                if (
+                  context?.nativeThreadId === notification.sessionId &&
+                  !context.finalized &&
+                  !context.interrupted &&
+                  !acpIsProviderContinuationMessage(context.input.message)
+                ) {
+                  yield* reportAgentSelectionChanges(context.input);
+                }
               }
               const normalized = flavor.normalizeSessionUpdate?.(notification) ?? notification;
               // Turn projection misses compactions that finish while idle or after settlement.
@@ -13557,6 +13566,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* Ref.set(activeTurn, context);
             yield* Ref.set(lastPromptedTurn, context);
             yield* Ref.set(stoppedRunQuarantine, false);
+            // A configuration reply may already have confirmed the agent kept its previous model.
+            if (!isContinuationTurn) yield* reportAgentSelectionChanges(turnInput);
             const runningTurn = providerTurnPayload(context, "running", null);
             yield* emitProviderEvent({
               type: "provider_turn.updated",
