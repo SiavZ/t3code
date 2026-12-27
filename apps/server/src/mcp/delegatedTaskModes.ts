@@ -5,6 +5,7 @@ import {
   type OrchestratorMcpInteractionMode,
   type OrchestratorMcpRuntimeMode,
   type OrchestrationV2Run,
+  type ProviderDriverKind,
   type ProviderInteractionMode,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
@@ -30,14 +31,16 @@ export function runtimeModeRank(mode: RuntimeMode): number {
 
 /**
  * What a task with no target inherits. The thread's selection may already name the next turn's
- * model, so what the run is on now wins. Options changed on the run's own model can reach the
- * live turn, and only the thread records them.
+ * model. Claude reports successful live changes, so a refused or deferred pick must not win.
+ * Other drivers can apply same-model options without reporting them.
  */
 export function inheritedModelSelection(
   thread: ModelSelection,
   run: Pick<OrchestrationV2Run, "modelSelection" | "liveModelSelection"> | undefined,
+  driver: ProviderDriverKind | undefined,
 ): ModelSelection {
   const live = run?.liveModelSelection ?? run?.modelSelection ?? thread;
+  if (driver === "claudeAgent") return live;
   return thread.instanceId === live.instanceId && thread.model === live.model ? thread : live;
 }
 

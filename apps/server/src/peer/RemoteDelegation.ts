@@ -309,7 +309,14 @@ const make = Effect.gen(function* () {
       const { target } = input;
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
-      const inherited = inheritedModelSelection(parent.thread.modelSelection, parentRun);
+      const parentProvider = (yield* providerRegistry.getProviders).find(
+        (provider) => provider.instanceId === parentRun.providerInstanceId,
+      );
+      const inherited = inheritedModelSelection(
+        parent.thread.modelSelection,
+        parentRun,
+        parentProvider?.driver,
+      );
       const instanceId =
         target.driverKind === undefined
           ? (target.providerInstanceId ?? inherited.instanceId)
@@ -340,14 +347,7 @@ const make = Effect.gen(function* () {
             Effect.orElseSucceed(() => false),
           )))
           ? inheritedOptions
-          : withoutAgentModePicks(
-              inheritedOptions,
-              providerOptionDescriptors(
-                (yield* providerRegistry.getProviders).find(
-                  (provider) => provider.instanceId === instanceId,
-                ),
-              ),
-            );
+          : withoutAgentModePicks(inheritedOptions, providerOptionDescriptors(parentProvider));
       // Keep explicit picks intact so the peer can reject duplicate ids. An empty list clears.
       const overrides = target.options;
       const options =

@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  ProviderDriverKind,
   ProviderInstanceId,
   RuntimeRequestId,
   MessageId,
@@ -592,7 +593,14 @@ describe("Regressions: Provider Event Ingestion", () => {
     const inherits = (expected: ReturnType<typeof pick>, thread = expected) =>
       Story.projection(t1, (p) => {
         const run = p.runs.at(-1);
-        assert.deepEqual(inheritedModelSelection(p.thread.modelSelection, run), expected);
+        assert.deepEqual(
+          inheritedModelSelection(
+            p.thread.modelSelection,
+            run,
+            ProviderDriverKind.make("claudeAgent"),
+          ),
+          expected,
+        );
         assert.deepEqual(p.thread.modelSelection, thread);
       });
     const setModel = (selection: ReturnType<typeof pick>) => [
@@ -611,6 +619,10 @@ describe("Regressions: Provider Event Ingestion", () => {
       Story.when(Thread.create(t1, { modelSelection: started })),
       Story.when(Thread.send(t1, "delegate later")),
       Story.turnStarts(t1, "delegate later"),
+      // The picker can move even if Claude refuses the effort and reports no change.
+      setModel(pick(started.model, "medium")),
+      inherits(started, pick(started.model, "medium")),
+      setModel(started),
       Story.emit(
         Provider.turnModelChanged(t1, {
           modelChange: { from: started.model, to: fallback.model },
@@ -619,6 +631,8 @@ describe("Regressions: Provider Event Ingestion", () => {
       inherits(fallback),
       setModel(raised),
       Story.emit(Provider.turnModelChanged(t1, { liveSelection: raised })),
+      setModel(fallback),
+      inherits(raised, fallback),
       // Picking the next turn's model does not move this one.
       setModel(next),
       inherits(raised, next),
