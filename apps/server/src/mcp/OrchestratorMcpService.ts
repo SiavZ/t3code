@@ -3278,7 +3278,7 @@ const make = Effect.gen(function* () {
           ? undefined
           : inheritedModelSelection(
               parent.thread.modelSelection,
-              (yield* delegatingRun(scope, parent))?.modelSelection ?? parent.thread.modelSelection,
+              yield* delegatingRun(scope, parent),
             );
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
@@ -3406,10 +3406,7 @@ const make = Effect.gen(function* () {
         parent: {
           thread: {
             ...parent.thread,
-            modelSelection: inheritedModelSelection(
-              parent.thread.modelSelection,
-              parentRun.modelSelection,
-            ),
+            modelSelection: inheritedModelSelection(parent.thread.modelSelection, parentRun),
           },
         },
         target: input.target,

@@ -4366,6 +4366,9 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         { effortLevel: "high", fastMode: null, ultracode: null },
       ]);
       assert.lengthOf(hSteer.claude.offers(), 2);
+      // Subagents inherit the model the turn moved to, so the switch is reported.
+      const moved = yield* hSteer.harness.awaitEventOf("thread_model_selection.updated");
+      assert.deepEqual([moved.runAttemptId, moved.liveSelection], [turn.attemptId, sonnet]);
 
       const hWake = yield* makeClaudeHarness({ modelSelection: opus });
       yield* hWake.startTurn("Kick off.");
@@ -4492,12 +4495,14 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       yield* h.finishTurn();
       assert.lengthOf(h.harness.eventsOf("thread_model_selection.updated"), 0);
 
-      yield* h.startTurn("Again.", { modelSelection: opus });
+      const refused = yield* h.startTurn("Again.", { modelSelection: opus });
       yield* h.claude.emitAndWait(fallback("session"));
       yield* h.finishTurn();
       assert.deepEqual(
-        h.harness.eventsOf("thread_model_selection.updated").map((e) => e.modelChange),
-        [{ from: "claude-opus-5-5", to: "claude-opus-4-8" }],
+        h.harness
+          .eventsOf("thread_model_selection.updated")
+          .map((e) => [e.runAttemptId, e.modelChange]),
+        [[refused.attemptId, { from: "claude-opus-5-5", to: "claude-opus-4-8" }]],
       );
 
       yield* h.startTurn("Continue.", { modelSelection: { ...opus, model: "claude-opus-4-8" } });
@@ -4558,8 +4563,13 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
               : Effect.void,
         },
       });
-      yield* switching.startTurn("Hello.", { modelSelection: opus });
+      const running = yield* switching.startTurn("Hello.", { modelSelection: opus });
+      // A steer Claude Code refuses to switch for leaves the turn, and its subagents, on Opus.
+      yield* switching
+        .steerTurn(running, "Use Fable.", { modelSelection: fable })
+        .pipe(Effect.exit);
       yield* switching.finishTurn();
+      assert.lengthOf(switching.harness.eventsOf("thread_model_selection.updated"), 0);
       yield* switching.startTurn("Again.", { modelSelection: fable });
       assert.equal((yield* switching.finishTurn()).status, "completed");
       assert.equal(switching.claude.processCount(), 2);

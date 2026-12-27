@@ -6,6 +6,7 @@ import {
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { inheritedModelSelection } from "../src/mcp/delegatedTaskModes.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -580,6 +581,64 @@ describe("Regressions: Provider Event Ingestion", () => {
       );
     },
   );
+
+  it.effect("subagents inherit the model the running turn moved to", () => {
+    const t1 = Thread.ref("turn-moves-model");
+    const pick = (model: string, effort: string) => ({
+      instanceId: codex,
+      model,
+      options: [{ id: "effort", value: effort }],
+    });
+    const inherits = (expected: ReturnType<typeof pick>, thread = expected) =>
+      Story.projection(t1, (p) => {
+        const run = p.runs.at(-1);
+        assert.deepEqual(inheritedModelSelection(p.thread.modelSelection, run), expected);
+        assert.deepEqual(p.thread.modelSelection, thread);
+      });
+    const setModel = (selection: ReturnType<typeof pick>) => [
+      Story.when(Thread.setModel(t1, selection)),
+      Story.call(Provider.applyModelSelection, { threadId: t1, model: selection.model }),
+      Story.succeed(Provider.applyModelSelection),
+    ];
+    const started = pick("model-started", "low");
+    const fallback = pick("model-fallback", "low");
+    const next = pick("model-next", "high");
+    const steered = pick("model-steered", "medium");
+    const restarted = pick("model-restarted", "high");
+    return story(
+      Story.when(Thread.create(t1, { modelSelection: started })),
+      Story.when(Thread.send(t1, "delegate later")),
+      Story.turnStarts(t1, "delegate later"),
+      Story.emit(
+        Provider.turnModelChanged(t1, {
+          modelChange: { from: started.model, to: fallback.model },
+        }),
+      ),
+      inherits(fallback),
+      // Picking the next turn's model does not move this one.
+      setModel(next),
+      inherits(fallback, next),
+      Story.emit(Provider.turnModelChanged(t1, { liveSelection: steered })),
+      inherits(steered, next),
+      // The replacement attempt runs on its own selection, whatever the old one still reports.
+      Story.when(Thread.restart(t1, "start over", { modelSelection: restarted })),
+      Story.turnInterrupts(t1),
+      Story.turnStarts(t1, "start over", { model: restarted.model }),
+      inherits(restarted),
+      Story.emit(
+        Provider.noWait(
+          Provider.fromPreviousTurn(Provider.turnModelChanged(t1, { liveSelection: steered })),
+        ),
+      ),
+      inherits(restarted),
+      Story.emit(Provider.turnCompleted(t1)),
+      // A later run starts on the thread's selection.
+      Story.when(Thread.send(t1, "again", { modelSelection: next })),
+      Story.turnStarts(t1, "again", { model: next.model }),
+      inherits(next),
+      Story.emit(Provider.turnCompleted(t1)),
+    );
+  });
 
   it.effect("[PR #14994] shows the model a native subagent's agent file picks", () => {
     const parent = Thread.ref("native-child-model");

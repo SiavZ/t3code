@@ -9557,6 +9557,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         completedAt: null,
         checkpointId: null,
         contextHandoffId: null,
+        liveModelSelection: { ...modelSelection, model: "model-moved-to" },
         delegatedCompletion: {
           disposition: "stopped" as const,
           nextGeneration: 2,
@@ -9632,7 +9633,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       });
 
       // Lifecycle writers hold the run as it was when the turn started.
-      const { delegatedCompletion: _delegatedCompletion, ...staleRun } = run;
+      const {
+        delegatedCompletion: _delegatedCompletion,
+        liveModelSelection: _liveModelSelection,
+        ...staleRun
+      } = run;
       const { completionDelivery: _completionDelivery, ...staleTask } = task;
       yield* projectionStore.apply({
         id: EventId.make("event:projection-delegated-completion:stale-run"),
@@ -9669,6 +9674,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 
       const projection = yield* projectionStore.getThreadProjection(threadId);
       assert.deepEqual(projection.runs[0]?.delegatedCompletion, run.delegatedCompletion);
+      assert.deepEqual(projection.runs[0]?.liveModelSelection, run.liveModelSelection);
       assert.deepEqual(projection.runs[0]?.output, output);
       assert.deepEqual(projection.subagents[0]?.completionDelivery, task.completionDelivery);
       assert.deepEqual(

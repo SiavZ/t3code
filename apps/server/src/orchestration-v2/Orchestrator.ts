@@ -8368,6 +8368,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...targetRun,
       providerInstanceId: input.modelSelection.instanceId,
       modelSelection: input.modelSelection,
+      // The projection keeps an omitted one, which names what the replaced attempt moved to.
+      ...(targetRun.liveModelSelection === undefined
+        ? {}
+        : { liveModelSelection: input.modelSelection }),
       providerThreadId: restartProviderThread.id,
       rootNodeId: nextRootNodeId,
       activeAttemptId: nextAttemptId,

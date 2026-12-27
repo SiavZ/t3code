@@ -309,10 +309,7 @@ const make = Effect.gen(function* () {
       const { target } = input;
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
-      const inherited = inheritedModelSelection(
-        parent.thread.modelSelection,
-        parentRun.modelSelection,
-      );
+      const inherited = inheritedModelSelection(parent.thread.modelSelection, parentRun);
       const instanceId =
         target.driverKind === undefined
           ? (target.providerInstanceId ?? inherited.instanceId)

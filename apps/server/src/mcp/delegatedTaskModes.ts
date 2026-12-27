@@ -4,6 +4,7 @@ import {
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpInteractionMode,
   type OrchestratorMcpRuntimeMode,
+  type OrchestrationV2Run,
   type ProviderInteractionMode,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
@@ -29,11 +30,16 @@ export function runtimeModeRank(mode: RuntimeMode): number {
 
 /**
  * What a task with no target inherits. The thread's selection may already name the next turn's
- * model, so the run's wins. Options changed on the run's own model can reach the live turn,
- * and only the thread records them.
+ * model, so what the run is on now wins. Options changed on the run's own model can reach the
+ * live turn, and only the thread records them.
  */
-export const inheritedModelSelection = (thread: ModelSelection, run: ModelSelection) =>
-  thread.instanceId === run.instanceId && thread.model === run.model ? thread : run;
+export function inheritedModelSelection(
+  thread: ModelSelection,
+  run: Pick<OrchestrationV2Run, "modelSelection" | "liveModelSelection"> | undefined,
+): ModelSelection {
+  const live = run?.liveModelSelection ?? run?.modelSelection ?? thread;
+  return thread.instanceId === live.instanceId && thread.model === live.model ? thread : live;
+}
 
 /** How much an interaction mode allows: plan, then default. */
 export function interactionModeRank(mode: ProviderInteractionMode): number {
