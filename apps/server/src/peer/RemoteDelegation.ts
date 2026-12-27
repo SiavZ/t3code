@@ -332,9 +332,8 @@ const make = Effect.gen(function* () {
           : undefined;
       // Only full access may pick an agent's own mode there, and the other side cannot see
       // that this thread already runs in one. Below that the task starts in the agent's default.
-      const options =
-        target.options ??
-        (inheritedOptions === undefined ||
+      const allowedOptions =
+        inheritedOptions === undefined ||
         (parent.thread.runtimeMode === "full-access" &&
           (yield* links.get(target.environmentId).pipe(
             Effect.map((link) => Option.getOrUndefined(link)?.access === "full-access"),
@@ -348,7 +347,18 @@ const make = Effect.gen(function* () {
                   (provider) => provider.instanceId === instanceId,
                 ),
               ),
-            ));
+            );
+      // Keep explicit picks intact so the peer can reject duplicate ids. An empty list clears.
+      const overrides = target.options;
+      const options =
+        overrides === undefined
+          ? allowedOptions
+          : overrides.length === 0 || allowedOptions === undefined
+            ? overrides
+            : [
+                ...overrides,
+                ...allowedOptions.filter(({ id }) => !overrides.some((pick) => pick.id === id)),
+              ];
       // Modes asked for are checked against this thread. Omitted ones are left
       // to the other side, which inherits this thread's modes capped by the
       // link's access, so a narrower link still takes the task.
