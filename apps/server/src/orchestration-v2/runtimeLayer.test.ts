@@ -5922,10 +5922,10 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           createdBy: "user",
           creationSource: "web",
         });
-        assert.equal(
-          (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)?.status,
-          "queued",
-        );
+        assert.deepInclude((yield* orchestrator.getThreadProjection(threadId)).runs.at(-1), {
+          status: "queued",
+          queueHeld: true,
+        });
       }
       const before = yield* orchestrator.getThreadProjection(threadId);
       if (scenario === "agent-running") {

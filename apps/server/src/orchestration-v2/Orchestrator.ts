@@ -9813,7 +9813,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
         // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
-        ...(worktreeMissingRun !== undefined ||
+        // A silent provider retry may end without a T3 run. A later successful run releases scheduled holds.
+        ...(retryingRun !== undefined ||
+        worktreeMissingRun !== undefined ||
         stoppedFollowUp ||
         steerFollowUpSource?.status === "cancelled" ||
         (heldRunsToRelease.length === 0 &&

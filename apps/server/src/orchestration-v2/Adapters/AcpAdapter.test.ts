@@ -1587,37 +1587,55 @@ describe("AcpAdapter", () => {
   );
 
   // The agent declines a model change it must confirm and keeps reporting its own model.
-  it.effect("reports a model the agent kept so a declined change is not replayed", () =>
-    Effect.gen(function* () {
-      const instanceId = ProviderInstanceId.make("acp-test-declined-model");
-      const modelOption = selectOpt("model", "Agent", "model", "agent", [
-        ["agent", "Current"],
-        ["beta", "Beta"],
-      ]);
-      const acp = yield* openAcpHarness({
-        instanceId,
-        modelSelection: { instanceId, model: "agent" },
-        runtime: {
-          configOptions: [modelOption],
-          onSetConfigOption: () => Effect.succeed({ configOptions: [modelOption] }),
-          onPrompt: Effect.fn("declinedModel.onPrompt")(function* (_p, _o, ctrl) {
-            yield* ctrl.emitSessionUpdate({
-              sessionUpdate: "config_option_update",
-              configOptions: [modelOption],
-            });
-            return END_TURN;
-          }),
-        },
-      });
-      yield* acp.thread.turn("first", { modelSelection: { instanceId, model: "agent" } });
-      const { turn } = yield* acp.thread.turn("second", {
-        modelSelection: { instanceId, model: "beta" },
-      });
-      assert.deepStrictEqual(
-        acp.eventsOf("thread_model_selection.updated").map((e) => [e.runAttemptId, e.modelChange]),
-        [[turn.attemptId, { from: "beta", to: "agent" }]],
-      );
-    }).pipe(Effect.provide(layerTest)),
+  it.effect.each(["configure", "prompt"])(
+    "reports a model the agent kept during %s before the turn ends",
+    (when) =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("acp-test-declined-model");
+        const release = yield* Deferred.make<void>();
+        let prompts = 0;
+        const modelOption = (value: string) =>
+          selectOpt("model", "Agent", "model", value, [
+            ["agent", "Current"],
+            ["beta", "Beta"],
+          ]);
+        const acp = yield* openAcpHarness({
+          instanceId,
+          modelSelection: { instanceId, model: "agent" },
+          runtime: {
+            configOptions: [modelOption("agent")],
+            onSetConfigOption: (_id, value) =>
+              Effect.succeed({
+                configOptions: [modelOption(when === "configure" ? "agent" : String(value))],
+              }),
+            onPrompt: Effect.fn("declinedModel.onPrompt")(function* (_p, _o, ctrl) {
+              if (++prompts === 2) {
+                if (when === "prompt") {
+                  yield* ctrl.emitSessionUpdate({
+                    sessionUpdate: "config_option_update",
+                    configOptions: [modelOption("agent")],
+                  });
+                }
+                yield* Deferred.await(release);
+              }
+              return END_TURN;
+            }),
+          },
+        });
+        yield* acp.thread.turn("first", { modelSelection: { instanceId, model: "agent" } });
+        const turn = yield* acp.thread.startTurn("second", {
+          modelSelection: { instanceId, model: "beta" },
+        });
+        yield* acp.harness.awaitEventOf("thread_model_selection.updated");
+        yield* Deferred.succeed(release, undefined);
+        yield* turn.awaitTerminal();
+        assert.deepStrictEqual(
+          acp
+            .eventsOf("thread_model_selection.updated")
+            .map((e) => [e.runAttemptId, e.modelChange]),
+          [[turn.attemptId, { from: "beta", to: "agent" }]],
+        );
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect(
