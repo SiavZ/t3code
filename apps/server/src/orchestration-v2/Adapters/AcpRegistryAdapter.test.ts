@@ -2203,6 +2203,33 @@ describe("AcpRegistryAdapter", () => {
         }).pipe(Effect.provide(layerTest)),
     );
 
+    it.effect(
+      "drops unavailable effort on the first Jcode prompt without changing the saved picker",
+      () =>
+        Effect.gen(function* () {
+          const route = "jcode-route:account-b";
+          const reg = yield* openJcode({
+            configOptions: [selectOpt("model", "model", route, [route])],
+            onPrompt: () => Effect.succeed(END_TURN),
+          });
+          const turn = yield* reg.thread.startTurn("delegate", {
+            modelSelection: {
+              ...reg.modelSelection,
+              options: [{ id: "reasoning_effort", value: "high" }],
+            },
+          });
+          yield* TestClock.adjust("3 seconds");
+          assert.equal((yield* turn.awaitTerminal()).status, "completed");
+          const events = reg.harness.eventsOf("thread_model_selection.updated");
+          assert.lengthOf(events, 1);
+          assert.equal(events[0]?.liveSelection?.model, route);
+          assert.isEmpty(events[0]?.liveSelection?.options ?? []);
+          assert.isUndefined(events[0]?.modelChange);
+          assert.isEmpty(events[0]?.changes ?? []);
+          assert.isEmpty(reg.controller().configWrites());
+        }).pipe(Effect.provide(layerTest)),
+    );
+
     it.effect.each(["config", "models"])(
       "inherits the live route behind an unadvertised default from %s without pinning it",
       (source) =>
