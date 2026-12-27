@@ -2152,20 +2152,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return false;
   });
 
-  const isReportedTurnRunning = Effect.fnUntraced(function* (
+  const reportedTurnState = Effect.fnUntraced(function* (
     projection: Pick<OrchestrationV2ThreadProjection, "thread" | "providerThreads">,
   ) {
     const sessionId = projection.providerThreads.find(
       (candidate) => candidate.id === projection.thread.activeProviderThreadId,
     )?.providerSessionId;
-    if (sessionId == null) return false;
+    if (sessionId == null) return null;
     const session = yield* providerSessions
       .get(sessionId)
       .pipe(Effect.orElseSucceed(() => Option.none()));
-    return (
-      Option.isSome(session) &&
-      (yield* session.value.isReportedTurnRunning ?? Effect.succeed(false))
-    );
+    if (Option.isNone(session) || !session.value.reportedTurnState) return null;
+    return yield* session.value.reportedTurnState;
   });
 
   // Runs in every command transaction; avoid reading thousands of finished leaf nodes.
@@ -8794,7 +8792,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (projection.thread.snoozedUntil != null &&
           DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now)) ||
         // The agent already continued the limited turn itself; a prompt would run it twice.
-        (yield* isReportedTurnRunning(projection))
+        (yield* reportedTurnState(projection)) === "running"
       ) {
         yield* emit(
           events,
@@ -9579,7 +9577,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       deferred === undefined || command.restartContinuationOfRunId !== undefined
         ? undefined
         : projection.runs.find((run) => run.id === deferred.runId && run.status === "queued");
-    const queueBehindRun = activeRun ?? worktreeMissingRun ?? steerFollowUpSource ?? deferredRun;
+    // A scheduled prompt must not replace the agent's retry after a failed wire prompt.
+    const retryingRun =
+      command.scheduledTaskId !== undefined &&
+      activeRun === undefined &&
+      latestRun?.status === "failed" &&
+      (yield* reportedTurnState(projection)) !== null
+        ? latestRun
+        : undefined;
+    const queueBehindRun =
+      activeRun ?? worktreeMissingRun ?? steerFollowUpSource ?? deferredRun ?? retryingRun;
     const pendingMergeBackTransfers = pendingMergeBackTransfersForThread(projection);
     const startsOrQueuesRun =
       dispatchMode.type === "defer_start" ||
