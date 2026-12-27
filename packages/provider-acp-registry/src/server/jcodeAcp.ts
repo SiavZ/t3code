@@ -511,6 +511,10 @@ export function makeJcodeAcpFlavor(options: {
   return {
     capabilities: jcodeAcpCapabilities,
     isSelectionCommand: (text: string) => /^\/(?:model|effort)\s+\S/.test(text),
+    isRelayPrompt: (text: string) =>
+      /(?:^|\n)jcode resumed on its own \(a background task finished or a message arrived\) and continues here\. \[jcode-wake:[^\]\s]+\]\s*$/.test(
+        text,
+      ),
     clientCapabilitiesMeta: { jcode: { extensions: [...JCODE_EXTENSIONS] } },
     steering: jcodeSteering,
     // jcode reports background tasks and subagents between prompts too. A finished task wakes
