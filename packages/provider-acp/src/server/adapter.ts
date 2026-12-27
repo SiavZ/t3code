@@ -11870,15 +11870,19 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             flavor.isSelectionCommand?.(turn.message.text) === true;
           // Jcode suppresses unchanged config notifications. Confirm a command once, on success.
           if (selectionCommand && phase !== "completed") return;
-          const modelOption =
-            (appliedCatalogModel || selectionCommand) && flavor.resolveModelId === undefined
-              ? findModelConfigOption(config)
+          // A discovery placeholder belongs to the picker. Delegates need the actual session route.
+          const currentModel =
+            flavor.resolveModelId === undefined && flavor.applyModelSelection === undefined
+              ? (findModelConfigOption(config)?.currentValue ??
+                (configuring &&
+                !appliedCatalogModel &&
+                (selection.model === "default" || selection.model === "auto")
+                  ? (yield* Ref.get(activeSessionSetup))?.sessionSetupResult.models?.currentModelId
+                  : undefined))
               : undefined;
           const modelChange =
-            modelOption !== undefined &&
-            modelOption.currentValue.length > 0 &&
-            modelOption.currentValue !== selection.model
-              ? { from: selection.model, to: modelOption.currentValue }
+            currentModel && currentModel !== selection.model
+              ? { from: selection.model, to: currentModel }
               : undefined;
           const configured = yield* Ref.get(configuredModes);
           const live = yield* readModes;
@@ -11954,8 +11958,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             threadId: turn.threadId,
             runAttemptId: turn.attemptId,
             instanceId: selection.instanceId,
-            ...(configuring && modelChange ? { modelChange } : {}),
-            ...(!configuring || effortChanged || reportExisting
+            ...(configuring && appliedCatalogModel && modelChange ? { modelChange } : {}),
+            ...(!configuring || !appliedCatalogModel || effortChanged || reportExisting
               ? { liveSelection: confirmed }
               : {}),
             ...(selectionCommand ? { commandSelectionFrom: turn.modelSelection } : {}),
