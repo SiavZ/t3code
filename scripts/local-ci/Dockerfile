@@ -3,7 +3,7 @@
 # tools (jq 1.7 fails on empty input, 1.6 does not), so keep the base in step.
 FROM ubuntu:24.04
 
-ARG NODE_VERSION=26.14.0
+ARG NODE_VERSION
 # Keep in step with the playwright version in apps/web and apps/server.
 ARG PLAYWRIGHT_VERSION=1.64.1
 

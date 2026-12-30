@@ -89,7 +89,8 @@ if ! docker info >/dev/null 2>&1; then
   # colima start makes the new VM the default Docker context; keep the user's.
   [[ -n "$previous_context" ]] && docker context use "$previous_context" >/dev/null 2>&1
 fi
-docker build --quiet --tag "$image" "$context" >/dev/null || exit 2
+node_version=$(git -C "$root" show "$sha:package.json" | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).engines.node') || exit 2
+docker build --quiet --build-arg "NODE_VERSION=$node_version" --tag "$image" "$context" >/dev/null || exit 2
 
 echo "local-ci: testing ${sha:0:12} (log: $log)"
 status pending "Running on $(hostname -s)"
