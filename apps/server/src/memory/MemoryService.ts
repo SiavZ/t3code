@@ -7,9 +7,8 @@ import {
   type MemoryQueryResult,
   type MemoryRememberInput,
   MemoryStorageError,
-  type ProjectId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/memory";
+import { type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";

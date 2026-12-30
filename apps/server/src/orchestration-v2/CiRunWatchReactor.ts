@@ -1,9 +1,6 @@
-import {
-  CommandId,
-  MessageId,
-  type OrchestrationV2Notification,
-  type ThreadCiRun,
-} from "@t3tools/contracts";
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import { type OrchestrationV2Notification } from "@t3tools/contracts/orchestrationV2";
+import { type ThreadCiRun } from "@t3tools/contracts/threadCiRun";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";

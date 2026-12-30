@@ -1,4 +1,4 @@
-import type { ServerProviderSubProvider } from "@t3tools/contracts";
+import type { ServerProviderSubProvider } from "@t3tools/contracts/server";
 
 // Words that mark a serving tier, mode, fine-tune or release label of a model rather than another
 // model, such as "-TEE", "-fast", "-it", "-a3b", "-thinking", "-uncensored" or "-preview". Each
