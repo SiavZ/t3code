@@ -9,10 +9,12 @@ import {
   DeviceToolUnavailableError,
   LOCAL_DEVICE_HOST_ID,
   type ThreadId,
+  type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as DeviceService from "../../../device/DeviceService.ts";
@@ -241,6 +243,11 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
   return candidates.find((device) => device.booted) ?? candidates[0]!;
 });
 
+const threadIsIdle = (thread: OrchestrationV2ThreadShell | null) =>
+  !thread ||
+  (thread.activeRunId === null &&
+    !backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []));
+
 /**
  * agent-device refuses a device another session holds, and a thread keeps its session after its
  * run ends. Releases the claims of threads that are no longer running and returns the rest, which
@@ -263,13 +270,7 @@ const settleClaims = Effect.fn("handlers.settleClaims")(function* (opened: {
       Effect.map((shell) => {
         const thread = Option.getOrUndefined(shell);
         holder = thread ? `'${slicePrefix(thread.title, 64)}' (${thread.id})` : claim.threadId;
-        return (
-          Option.isSome(shell) &&
-          (!thread ||
-            // Work the thread resumes after keeps the device; a dev server left running does not.
-            (thread.activeRunId === null &&
-              !backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])))
-        );
+        return Option.isSome(shell) && threadIsIdle(shell.value);
       }),
     );
     const released = yield* devices
@@ -341,6 +342,7 @@ const handlers = {
             "Agent device access requires enabled device support, agent access, and an available simulator platform on this host.",
         });
       }
+      const threads = yield* ThreadManagementService.ThreadManagementService;
       const session = yield* devices
         .open(
           {
@@ -349,7 +351,18 @@ const handlers = {
             deviceId: target.id,
             platform: target.platform,
           },
-          { workspaceRoot: yield* threadWorkspaceRoot(scope.thread.threadId) },
+          {
+            workspaceRoot: yield* threadWorkspaceRoot(scope.thread.threadId),
+            isThreadIdle: (id, since) =>
+              threads.getThreadShell(id).pipe(
+                Effect.map(
+                  (thread) =>
+                    threadIsIdle(thread) &&
+                    (!thread || DateTime.toEpochMillis(thread.updatedAt) <= since),
+                ),
+                Effect.orElseSucceed(() => false),
+              ),
+          },
         )
         .pipe(
           Effect.mapError((error) =>

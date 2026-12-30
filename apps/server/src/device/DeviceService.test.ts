@@ -1099,6 +1099,59 @@ describe("Android close with shutdown", () => {
     return { ...harness, threadId };
   });
 
+  it.effect("waits for all agent threads and viewers before stopping a local agent boot", () =>
+    Effect.gen(function* () {
+      const { service, requests } = yield* fixture();
+      yield* service.configure({ enabled: true, agentAccessEnabled: true });
+      const other = ThreadId.make("other");
+      let active = true;
+      const context = { isThreadIdle: (id: ThreadId) => Effect.succeed(id !== other || !active) };
+      const session = yield* service.open(
+        {
+          threadId: ThreadId.make("owner"),
+          deviceId: "Pixel_API_35",
+          platform: "android",
+        },
+        context,
+      );
+      yield* service.open(
+        { threadId: other, deviceId: session.deviceId, platform: "android" },
+        context,
+      );
+      const shutdowns = () => requests.filter((url) => url.endsWith("/shutdown"));
+      yield* TestClock.adjust("2 hours");
+      expect(shutdowns()).toHaveLength(0);
+      active = false;
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* service.watchEmulator(session.deviceId);
+          yield* TestClock.adjust("2 hours");
+        }),
+      );
+      yield* TestClock.adjust("30 minutes");
+      expect(shutdowns()).toHaveLength(0);
+      yield* TestClock.adjust("30 minutes");
+      expect(shutdowns()).toHaveLength(1);
+      expect((yield* service.state).sessions).toHaveLength(0);
+    }),
+  );
+
+  it.effect("leaves a manually opened emulator running when an agent attaches", () =>
+    Effect.gen(function* () {
+      const { service, requests } = yield* openEmulator();
+      yield* service.open(
+        {
+          threadId: ThreadId.make("agent"),
+          deviceId: "emulator-5554",
+          platform: "android",
+        },
+        { isThreadIdle: () => Effect.succeed(true) },
+      );
+      yield* TestClock.adjust("2 hours");
+      expect(requests.some((url) => url.endsWith("/shutdown"))).toBe(false);
+    }),
+  );
+
   it.effect("closes the session on a retry once the emulator has exited", () =>
     Effect.gen(function* () {
       const { service, connection, endDevice, threadId } = yield* openEmulator();
