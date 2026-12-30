@@ -1,15 +1,17 @@
+import { McpCapabilityUnavailableError } from "@t3tools/contracts/previewAutomation";
 import {
-  McpCapabilityUnavailableError,
   MemoryEntry,
   MemoryForgetInput,
   MemoryQueryInput,
   MemoryQueryResult,
   MemoryRememberInput,
   MemoryStorageError,
-  OrchestratorMcpFailure,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/memory";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as MemoryService from "../../../memory/MemoryService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
