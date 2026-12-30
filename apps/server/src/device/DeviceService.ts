@@ -54,6 +54,7 @@ import {
   agentDeviceSession,
   writeAgentDeviceConfig,
 } from "./AgentDeviceTarget.ts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -240,9 +241,12 @@ export class DeviceService extends Context.Service<
     readonly retryHost: (hostId: DeviceHostId) => Effect.Effect<DeviceServiceState, DeviceError>;
     readonly open: (
       input: DeviceOpenInput,
-      context?: DeviceHost.DeviceOpenContext,
+      context?: DeviceHost.DeviceOpenContext & {
+        readonly isThreadIdle?: (threadId: ThreadId, since: number) => Effect.Effect<boolean>;
+      },
     ) => Effect.Effect<DeviceSession, DeviceError>;
     readonly close: (input: DeviceCloseInput) => Effect.Effect<void, DeviceError>;
+    readonly watchEmulator: (id: string) => Effect.Effect<void, never, Scope.Scope>;
     readonly stopLocalHelpers: Effect.Effect<void>;
     readonly shutdown: (input: DeviceShutdownInput) => Effect.Effect<void, DeviceError>;
     readonly detail: (input: DeviceDetailInput) => Effect.Effect<DeviceDetail, DeviceError>;
@@ -355,6 +359,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const settings = yield* ServerSettings.ServerSettingsService;
   const digest = yield* Digest.Digest;
   const lifecycleLock = yield* Semaphore.make(1);
+  const serviceScope = yield* Scope.Scope;
+  const agentBoots = new Map<string, { viewers: number; idle: boolean }>();
   const readDeviceSettings = settings.getSettings.pipe(
     Effect.map((value) => ({
       enabled: value.enableDeviceSupport,
@@ -756,6 +762,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     } else {
       if (!next.enabled) {
         yield* Effect.forEach(hosts.values(), (host) => host.stop, { discard: true });
+        agentBoots.clear();
         failedListings.clear();
         discoveryDetails.clear();
       }
@@ -1023,7 +1030,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           });
         }
       }
-      if (!device.booted && input.boot !== false) {
+      const boot = !device.booted && input.boot !== false;
+      if (boot) {
         const booting = { ...device, threadId: input.threadId };
         yield* publish((current) => ({
           ...current,
@@ -1057,6 +1065,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           return yield* missingAfterRefresh(state, host.id, bootedId, bootedPlatform);
         }
       } else if (device.booted) {
+        const tracked = host.id === LOCAL_DEVICE_HOST_ID && agentBoots.get(device.id);
+        if (tracked) tracked.idle = false;
         yield* ready.devices.attach(device);
       }
       if (hosts.get(host.id) !== host)
@@ -1088,6 +1098,20 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               hostLabel: host.label,
               reason: "Host configuration changed. Retry the operation.",
             });
+          if (
+            host.id === LOCAL_DEVICE_HOST_ID &&
+            device.platform === "android" &&
+            !device.physical
+          ) {
+            if (!context?.isThreadIdle) {
+              // An explicit user open takes ownership, even if an agent originally booted it.
+              agentBoots.delete(device.id);
+            } else if (boot) {
+              yield* monitorEmulator(device, context.isThreadIdle).pipe(
+                Effect.forkIn(serviceScope, { startImmediately: true }),
+              );
+            }
+          }
           yield* publish((current) => {
             const replaced = current.sessions.find(
               (existing) =>
@@ -1139,6 +1163,72 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     yield* (ending ? shutdownWithLaunchers(ending, shutdown) : shutdown).pipe(
       Effect.onExitIf(Exit.isSuccess, () => Effect.asVoid(retire)),
     );
+    if (ready.hostId === LOCAL_DEVICE_HOST_ID) agentBoots.delete(deviceId);
+  });
+
+  const releaseSession = Effect.fn("DeviceService.releaseSession")(function* (
+    session: DeviceSession,
+    ready: DeviceHost.DeviceHostReady | null,
+  ) {
+    if (!ready?.releaseAgentSession) return;
+    const name = yield* agentDeviceSession(session.threadId, session.hostId, session.deviceId).pipe(
+      Effect.provideService(Digest.Digest, digest),
+    );
+    yield* ready.releaseAgentSession(name, session.deviceId);
+  });
+
+  const monitorEmulator = Effect.fn("DeviceService.monitorEmulator")(function* (
+    device: DeviceSummary,
+    isIdle: (threadId: ThreadId, since: number) => Effect.Effect<boolean>,
+  ) {
+    const { id, hostId } = device;
+    const boot = { viewers: 0, idle: false };
+    agentBoots.set(id, boot);
+    const check = Effect.fn("DeviceService.checkIdleEmulator")(function* (since: number) {
+      if (agentBoots.get(id) !== boot || boot.viewers) return;
+      // Require a full interval without a new attachment or a connected viewer.
+      if (!boot.idle) {
+        boot.idle = true;
+        return;
+      }
+      const ready = yield* currentReadiness(hostId);
+      if (!ready) return;
+      // adb reuses serials. Never power off another AVD or trust a partial listing.
+      const listed = yield* fetchDevices(ready);
+      if (listed.androidDiscoveryIncomplete || listed.incompletePlatforms.includes("android"))
+        return;
+      const current = listed.devices.find((entry) => entry.id === id);
+      yield* lifecycleLock.withPermit(
+        Effect.gen(function* () {
+          if (agentBoots.get(id) !== boot || boot.viewers || !boot.idle) return;
+          if (
+            !current?.booted ||
+            current.physical ||
+            current.platform !== "android" ||
+            current.name !== device.name
+          ) {
+            agentBoots.delete(id);
+            return;
+          }
+          const { state } = yield* SynchronizedRef.get(stateRef);
+          const sessions = state.sessions.filter((s) => s.hostId === hostId && s.deviceId === id);
+          for (const session of sessions) {
+            if (!(yield* isIdle(session.threadId, since))) return;
+          }
+          for (const session of sessions) yield* releaseSession(session, ready);
+          yield* shutdownDevice(ready, id, "android", sessions);
+        }),
+      );
+    });
+    while (agentBoots.get(id) === boot) {
+      const since = yield* Clock.currentTimeMillis;
+      yield* Effect.sleep("30 minutes");
+      yield* check(since).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not stop idle Android emulator", { id, cause }),
+        ),
+      );
+    }
   });
 
   const close: DeviceService["Service"]["close"] = Effect.fn("DeviceService.close")(
@@ -1185,14 +1275,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             resolved.push({ session, ready: ready ? { hostId: host.id, ...ready } : null });
           }
           for (const { session, ready } of resolved) {
-            if (ready?.releaseAgentSession) {
-              const name = yield* agentDeviceSession(
-                session.threadId,
-                session.hostId,
-                session.deviceId,
-              ).pipe(Effect.provideService(Digest.Digest, digest));
-              yield* ready.releaseAgentSession(name, session.deviceId);
-            }
+            yield* releaseSession(session, ready);
+            if (input.shutdown === false && session.hostId === LOCAL_DEVICE_HOST_ID)
+              agentBoots.delete(session.deviceId);
           }
           if (input.shutdown) {
             for (const session of closing) {
@@ -1332,12 +1417,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         const host = yield* resolveHost(claim.hostId);
         const ready = yield* host.current;
         if (!ready && (yield* host.summary).kind === "ssh") return false;
-        if (ready?.releaseAgentSession) {
-          const name = yield* agentDeviceSession(claim.threadId, claim.hostId, claim.deviceId).pipe(
-            Effect.provideService(Digest.Digest, digest),
-          );
-          yield* ready.releaseAgentSession(name, claim.deviceId);
-        }
+        yield* releaseSession(claim, ready);
         yield* publish((current) => ({
           ...current,
           sessions: current.sessions.filter((session) => session !== claim),
@@ -1440,6 +1520,24 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   return {
     ...DeviceService.of({
       testHost,
+      watchEmulator: Effect.fn("DeviceService.watchEmulator")((id) =>
+        Effect.acquireRelease(
+          lifecycleLock.withPermit(
+            Effect.sync(() => {
+              const boot = agentBoots.get(id);
+              if (boot) {
+                boot.viewers++;
+                boot.idle = false;
+              }
+              return boot;
+            }),
+          ),
+          (boot) =>
+            Effect.sync(() => {
+              if (boot) boot.viewers--;
+            }),
+        ).pipe(Effect.asVoid),
+      ),
       updateTool: Effect.fn("DeviceService.updateTool")(function (tool) {
         return lifecycleLock.withPermit(
           Effect.gen(function* () {

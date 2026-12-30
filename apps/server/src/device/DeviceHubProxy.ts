@@ -1,7 +1,11 @@
 import { requestUrl } from "../requestUrl.ts";
 // Loopback-only hubs expose shell execution or unauthenticated actions.
 // Proxy with environment read scope for streams and operate scope for input and tuning.
-import { AuthOrchestrationReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import {
+  LOCAL_DEVICE_HOST_ID,
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -233,12 +237,12 @@ const handler = Effect.gen(function* () {
   upstreamSearch.delete("wsTicket");
   upstreamSearch.delete("hostId");
   const search = upstreamSearch.size > 0 ? `?${upstreamSearch.toString()}` : "";
-  const screenshotDevice = upstreamSearch.get("device");
+  const deviceId = upstreamSearch.get("device");
   if (
-    screenshotDevice &&
+    deviceId &&
     ["/vendor/serve-sim/api/screenshot", "/vendor/serve-emu/api/screenshot"].includes(hubPath)
   ) {
-    const { png } = yield* devices.screenshot({ hostId: ready.hostId, deviceId: screenshotDevice });
+    const { png } = yield* devices.screenshot({ hostId: ready.hostId, deviceId: deviceId });
     return HttpServerResponse.uint8Array(png, {
       contentType: "image/png",
       headers: { "cache-control": "no-store, no-transform" },
@@ -257,6 +261,9 @@ const handler = Effect.gen(function* () {
     routed?.headers ??
     (ready.hub.token === undefined ? undefined : { authorization: `Bearer ${ready.hub.token}` });
   if (upgrade) {
+    if (ready.hostId === LOCAL_DEVICE_HOST_ID && deviceId && hubPath === "/vendor/serve-emu/ws") {
+      yield* devices.watchEmulator(deviceId);
+    }
     return yield* Effect.raceFirst(
       proxyWebSocket(
         request,

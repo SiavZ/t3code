@@ -437,7 +437,8 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
       Stream.runForEach(dispatch),
       Effect.ignoreCause,
     );
-    yield* Fiber.awaitAll(running);
+    // Let piped requests finish, but never let an open SSE response outlive a disconnected caller indefinitely.
+    yield* Fiber.awaitAll(running).pipe(Effect.timeoutOption("2 seconds"));
   });
 }
 

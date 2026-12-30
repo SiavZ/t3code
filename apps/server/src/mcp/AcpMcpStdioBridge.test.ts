@@ -4,6 +4,7 @@ import * as NodeStream from "node:stream";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import { TestClock } from "effect/testing";
 import { vi } from "vite-plus/test";
 
 import { mcpToolSession, runAcpMcpCliFastPath, runAcpMcpStdioBridge } from "./AcpMcpStdioBridge.ts";
@@ -370,6 +371,35 @@ describe("AcpMcpStdioBridge", () => {
         id: 3,
         error: { code: -32603 },
       });
+    }),
+  );
+
+  it.effect("cancels a stalled SSE response after stdin ends", () =>
+    Effect.gen(function* () {
+      const reading = Promise.withResolvers<void>();
+      const cancel = vi.fn();
+      const { input, bridge } = makeHarness(
+        () =>
+          new Response(
+            new ReadableStream<Uint8Array>(
+              {
+                pull: () => reading.resolve(),
+                cancel,
+              },
+              { highWaterMark: 0 },
+            ),
+            { headers: { "content-type": "text/event-stream" } },
+          ),
+      );
+      const fiber = yield* Effect.forkChild(bridge);
+      input.write('{"jsonrpc":"2.0","id":1,"method":"tools/call"}\n');
+      yield* Effect.promise(() => reading.promise);
+      yield* TestClock.adjust("1 minute");
+      expect(cancel).not.toHaveBeenCalled();
+      input.end();
+      yield* TestClock.adjust("3 seconds");
+      yield* Fiber.join(fiber);
+      expect(cancel).toHaveBeenCalledOnce();
     }),
   );
 
